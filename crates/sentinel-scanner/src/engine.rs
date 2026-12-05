@@ -217,7 +217,6 @@ fn scan_single_network_target(
                 ) {
                     Ok(records) => match prepared.parse_server_records(&records) {
                         Ok(summary) => {
-                            findings.extend(rules.evaluate_tls_probe(raw_target, &summary));
                             tls_probes.push(summary);
                         }
                         Err(e) => skipped_or_error = Some(e.to_string()),
@@ -245,7 +244,6 @@ fn scan_single_network_target(
                     timeout,
                 ) {
                     if let Ok(summary) = prepared.parse_server_records(&records) {
-                        findings.extend(rules.evaluate_tls_probe(raw_target, &summary));
                         tls_probes.push(summary);
                     }
                 }
@@ -278,6 +276,9 @@ fn scan_single_network_target(
             }
         }
     }
+
+    // Consolidate certificate findings per `(target, sha256_fingerprint)` across all probes while keeping all probe evidence
+    findings.extend(rules.evaluate_target_tls_probes(raw_target, &tls_probes));
 
     TargetScanOutcome {
         target: raw_target.to_string(),

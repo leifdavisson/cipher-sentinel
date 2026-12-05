@@ -35,6 +35,17 @@
       ]
     },
     {
+      "finding_id": "TLS-WEAK-LEGACY-CBC",
+      "frameworks": [
+        {
+          "framework": "NIST SP 800-52 Rev. 2",
+          "status": "DEPRECATED_PREFER_AEAD",
+          "deadline": "2026-12-31",
+          "citation": "SP 800-52r2 §3.3.1.1 (Prefer AEAD suites AES-GCM / CCM / ChaCha20-Poly1305 over legacy CBC-HMAC)"
+        }
+      ]
+    },
+    {
       "finding_id": "MISSING-PQC-HYBRID-KEX-TLS",
       "frameworks": [
         {
@@ -59,6 +70,28 @@
           "status": "DEPRECATED_2030",
           "deadline": "2030-12-31",
           "citation": "NIST IR 8547 (Move RSA signing certs to ECDSA now as interim step toward FIPS 204 ML-DSA)"
+        }
+      ]
+    },
+    {
+      "finding_id": "SSH-RSA-KEY-ED25519-MIGRATION",
+      "frameworks": [
+        {
+          "framework": "NIST IR 8547 / OpenSSH 9.5+ Baseline",
+          "status": "MIGRATION_RECOMMENDED",
+          "deadline": "2030-12-31",
+          "citation": "Replace RSA SSH host/user keys with ssh-ed25519"
+        }
+      ]
+    },
+    {
+      "finding_id": "SSH-KNOWN-HOSTS-RSA-ENTRY",
+      "frameworks": [
+        {
+          "framework": "OpenSSH Client Hygiene",
+          "status": "INFORMATIONAL",
+          "deadline": "2030-12-31",
+          "citation": "Refresh cached RSA host keys in known_hosts to ssh-ed25519 where supported by peer"
         }
       ]
     },

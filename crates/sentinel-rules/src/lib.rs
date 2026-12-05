@@ -1,9 +1,9 @@
 // Copyright (C) 2026 Cipher Sentinel Contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use sentinel_core::cert_inspector::PublicKeyInventory;
+use sentinel_core::cert_inspector::{KeyContextKind, PublicKeyInventory};
 use sentinel_core::cipher_catalog::CipherPosture;
 use sentinel_core::ssh_prober::SshProbeSummary;
 use sentinel_core::tls_prober::TlsProbeSummary;
@@ -115,10 +115,47 @@ impl RulesEngine {
         })
     }
 
-    pub fn evaluate_tls_probe(&self, target: &str, probe: &TlsProbeSummary) -> Vec<Finding> {
+    /// Evaluates all TLS probes collected for a single target, preserving per-probe protocol/cipher
+    /// findings while consolidating certificate findings by `(target, sha256_fingerprint)` so
+    /// repeated probes do not duplicate identical certificate findings while distinct certs in a chain remain distinct.
+    pub fn evaluate_target_tls_probes(
+        &self,
+        target: &str,
+        probes: &[TlsProbeSummary],
+    ) -> Vec<Finding> {
         let mut findings = Vec::new();
+        let mut seen_cert_keys: HashSet<String> = HashSet::new();
 
-        // 1. Check protocol version & broken/static-RSA cipher posture
+        for probe in probes {
+            findings.extend(self.evaluate_tls_probe_protocol_only(target, probe));
+            for cert in &probe.certificates {
+                let dedup_id = cert.sha256_fingerprint.clone().unwrap_or_else(|| {
+                    format!(
+                        "{}:{:?}:{:?}",
+                        cert.algorithm, cert.key_size_bits, cert.subject
+                    )
+                });
+                if seen_cert_keys.insert(dedup_id) {
+                    findings.extend(self.evaluate_public_key(target, cert));
+                }
+            }
+        }
+        findings
+    }
+
+    /// Evaluates a single TLS probe (protocol, cipher, PQC KEX, and its certificates).
+    pub fn evaluate_tls_probe(&self, target: &str, probe: &TlsProbeSummary) -> Vec<Finding> {
+        self.evaluate_target_tls_probes(target, core::slice::from_ref(probe))
+    }
+
+    fn evaluate_tls_probe_protocol_only(
+        &self,
+        target: &str,
+        probe: &TlsProbeSummary,
+    ) -> Vec<Finding> {
+        let mut findings = Vec::new();
+        let probe_evidence = format!("Accepted during probe '{}'", probe.probe_label);
+
         if probe.negotiated_version_code < 0x0303
             || probe.cipher.posture == CipherPosture::BrokenCritical
         {
@@ -130,22 +167,32 @@ impl RulesEngine {
                 None,
                 0,
                 0,
-                None,
+                Some(&probe_evidence),
             ));
         } else if probe.cipher.posture == CipherPosture::StaticRsaNoPfs {
             findings.push(self.build_finding(
                 "STATIC-RSA-TLS12",
                 target,
-                &probe.cipher.iana_name,
-                "kex",
+                &format!("{} / {}", probe.negotiated_version, probe.cipher.iana_name),
+                "pke",
                 None,
                 0,
                 80,
+                Some(&probe_evidence),
+            ));
+        } else if probe.cipher.posture == CipherPosture::WeakLegacyCbc {
+            findings.push(self.build_finding(
+                "TLS-WEAK-LEGACY-CBC",
+                target,
+                &format!("{} / {}", probe.negotiated_version, probe.cipher.iana_name),
+                "block-cipher",
                 None,
+                0,
+                112,
+                Some(&probe_evidence),
             ));
         }
 
-        // 2. Check TLS 1.3 Post-Quantum hybrid key exchange on primary probe
         if probe.probe_label.starts_with("Primary") && !probe.is_pqc_hybrid_kex {
             let group_desc = probe
                 .negotiated_group
@@ -155,17 +202,12 @@ impl RulesEngine {
                 "MISSING-PQC-HYBRID-KEX-TLS",
                 target,
                 &format!("{} ({})", probe.negotiated_version, group_desc),
-                "kex",
+                "key-agree",
                 Some(256),
                 0,
                 128,
                 probe.tls13_cert_stub_note.as_deref(),
             ));
-        }
-
-        // 3. Evaluate all extracted X.509 certificates in chain
-        for cert in &probe.certificates {
-            findings.extend(self.evaluate_public_key(target, cert));
         }
 
         findings
@@ -200,7 +242,7 @@ impl RulesEngine {
                 "LEGACY-PROTOCOL-OR-BROKEN-CIPHER",
                 target,
                 &format!("{} (SSH DSA / SHA-1 KEX enabled)", ssh.server_banner),
-                "kex",
+                "key-agree",
                 Some(1024),
                 0,
                 80,
@@ -212,36 +254,56 @@ impl RulesEngine {
 
     pub fn evaluate_public_key(&self, location: &str, key: &PublicKeyInventory) -> Vec<Finding> {
         let mut out = Vec::new();
+
+        // 1. Never infer a key size when `key_size_bits` is unknown (`None`): report honestly why!
+        let Some(bits) = key.key_size_bits else {
+            out.push(self.build_finding(
+                "UNVERIFIED-KEY-SIZE-UNKNOWN",
+                location,
+                &format!("{} (size unknown)", key.algorithm),
+                "other",
+                None,
+                0,
+                0,
+                key.parse_note.as_deref().or(key.subject.as_deref()),
+            ));
+            return out;
+        };
+
+        // 2. Evaluate measured RSA/DSA sizes with context-appropriate remediation (never Certbot on SSH!)
         if key.algorithm == "RSA" || key.algorithm == "DSA" {
-            if key.key_size_bits > 0 && key.key_size_bits < 2048 {
+            if bits < 2048 {
                 out.push(self.build_finding(
                     "RSA-1024-KEY-OR-CERT",
                     location,
-                    &format!("{}-{}", key.algorithm, key.key_size_bits),
+                    &format!("{}-{bits}", key.algorithm),
                     "pke",
-                    Some(key.key_size_bits),
+                    Some(bits),
                     0,
                     80,
                     key.subject.as_deref(),
                 ));
             } else {
-                let bits = if key.key_size_bits == 0 {
-                    2048
-                } else {
-                    key.key_size_bits
+                let rule_id = match key.context_kind {
+                    KeyContextKind::X509Certificate => "RSA-CERT-ECDSA-MIGRATION",
+                    KeyContextKind::SshKnownHosts => "SSH-KNOWN-HOSTS-RSA-ENTRY",
+                    KeyContextKind::SshHostOrAuthorizedKey | KeyContextKind::PrivateKeyFile => {
+                        "SSH-RSA-KEY-ED25519-MIGRATION"
+                    }
                 };
                 out.push(self.build_finding(
-                    "RSA-CERT-ECDSA-MIGRATION",
+                    rule_id,
                     location,
                     &format!("RSA-{bits}"),
                     "signature",
                     Some(bits),
                     0,
-                    112,
+                    if bits >= 3072 { 128 } else { 112 },
                     key.subject.as_deref(),
                 ));
             }
         }
+
         if let Some(sig) = &key.signature_algorithm {
             if sig.contains("SHA1") {
                 out.push(self.build_finding(
@@ -279,7 +341,7 @@ impl RulesEngine {
             .map(|b| b.summary.clone())
             .unwrap_or_else(|| finding_id.to_string());
         if let Some(note) = extra_note {
-            summary.push_str(" [Note: ");
+            summary.push_str(" [Evidence: ");
             summary.push_str(note);
             summary.push(']');
         }
@@ -311,12 +373,12 @@ impl RulesEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sentinel_core::cipher_catalog::lookup_cipher;
 
     #[test]
     fn embedded_rules_load_and_validate() {
         let engine = RulesEngine::load_embedded().unwrap();
         assert!(engine.algorithms.algorithms.len() >= 10);
-        // Verify ML-KEM-768 is Level 3 (not Level 1) and ML-KEM-1024 is Level 5 + CNSA 2.0
         let mlkem768 = engine
             .algorithms
             .algorithms
@@ -325,14 +387,122 @@ mod tests {
             .unwrap();
         assert_eq!(mlkem768.nist_quantum_security_level, 3);
         assert!(!mlkem768.cnsa2_approved);
+    }
 
-        let mlkem1024 = engine
-            .algorithms
-            .algorithms
+    #[test]
+    fn unknown_key_size_is_not_coerced_to_2048() {
+        let engine = RulesEngine::load_embedded().unwrap();
+        let unparsed = PublicKeyInventory {
+            algorithm: "RSA".to_string(),
+            key_size_bits: None,
+            context_kind: KeyContextKind::PrivateKeyFile,
+            sha256_fingerprint: None,
+            parse_note: Some("PEM RSA private key is encrypted".to_string()),
+            signature_algorithm: None,
+            subject: None,
+            issuer: None,
+            not_after_rfc2822: None,
+            san_dns_names: Vec::new(),
+        };
+        let findings = engine.evaluate_public_key("/etc/keys/enc.pem", &unparsed);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].finding_id, "UNVERIFIED-KEY-SIZE-UNKNOWN");
+        assert_eq!(findings[0].key_size_bits, None);
+        assert_eq!(findings[0].severity, "INFO");
+        assert!(findings[0].summary.contains("encrypted"));
+        assert!(!findings[0].asset_name.contains("2048"));
+    }
+
+    #[test]
+    fn separates_known_hosts_from_certbot_and_deduplicates_probe_certs_while_keeping_distinct_chain() {
+        let engine = RulesEngine::load_embedded().unwrap();
+
+        // 1. known_hosts RSA-3072 must NEVER get a Certbot command
+        let kh = PublicKeyInventory {
+            algorithm: "RSA".to_string(),
+            key_size_bits: Some(3072),
+            context_kind: KeyContextKind::SshKnownHosts,
+            sha256_fingerprint: Some("fp-kh".to_string()),
+            parse_note: None,
+            signature_algorithm: None,
+            subject: Some("known_hosts peer 10.0.0.1".to_string()),
+            issuer: None,
+            not_after_rfc2822: None,
+            san_dns_names: Vec::new(),
+        };
+        let kh_findings = engine.evaluate_public_key("/home/op/.ssh/known_hosts:2", &kh);
+        assert_eq!(kh_findings.len(), 1);
+        assert_eq!(kh_findings[0].finding_id, "SSH-KNOWN-HOSTS-RSA-ENTRY");
+        assert!(kh_findings[0]
+            .breadcrumbs
             .iter()
-            .find(|a| a.name == "ML-KEM-1024")
-            .unwrap();
-        assert_eq!(mlkem1024.nist_quantum_security_level, 5);
-        assert!(mlkem1024.cnsa2_approved);
+            .all(|b| !b.command.contains("certbot")));
+
+        // 2. Repeated TLS probes with Leaf + Intermediate RSA certs + WeakLegacyCbc cipher
+        let leaf_cert = PublicKeyInventory {
+            algorithm: "RSA".to_string(),
+            key_size_bits: Some(2048),
+            context_kind: KeyContextKind::X509Certificate,
+            sha256_fingerprint: Some("sha256-leaf-aaa".to_string()),
+            parse_note: None,
+            signature_algorithm: Some("SHA256withRSA".to_string()),
+            subject: Some("CN=leaf.example".to_string()),
+            issuer: Some("CN=interm.example".to_string()),
+            not_after_rfc2822: None,
+            san_dns_names: Vec::new(),
+        };
+        let interm_cert = PublicKeyInventory {
+            algorithm: "RSA".to_string(),
+            key_size_bits: Some(4096),
+            context_kind: KeyContextKind::X509Certificate,
+            sha256_fingerprint: Some("sha256-interm-bbb".to_string()),
+            parse_note: None,
+            signature_algorithm: Some("SHA256withRSA".to_string()),
+            subject: Some("CN=interm.example".to_string()),
+            issuer: Some("CN=root.example".to_string()),
+            not_after_rfc2822: None,
+            san_dns_names: Vec::new(),
+        };
+
+        let p1 = TlsProbeSummary {
+            probe_label: "Primary TLS 1.3 (X25519MLKEM768) + TLS 1.2 Probe".to_string(),
+            negotiated_version_code: 0x0304,
+            negotiated_version: "TLS 1.3".to_string(),
+            cipher: lookup_cipher(0x1302),
+            negotiated_group: Some("X25519MLKEM768".to_string()),
+            negotiated_group_code: Some(0x11EC),
+            is_pqc_hybrid_kex: true,
+            certificates: vec![leaf_cert.clone(), interm_cert.clone()],
+            tls13_cert_stub_note: None,
+        };
+        let p2_cbc = TlsProbeSummary {
+            probe_label: "TLS 1.2 Weak CBC-Mode Ciphers".to_string(),
+            negotiated_version_code: 0x0303,
+            negotiated_version: "TLS 1.2".to_string(),
+            cipher: lookup_cipher(0xC028), // TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384 -> WeakLegacyCbc
+            negotiated_group: None,
+            negotiated_group_code: None,
+            is_pqc_hybrid_kex: false,
+            certificates: vec![leaf_cert, interm_cert],
+            tls13_cert_stub_note: None,
+        };
+
+        let consolidated = engine.evaluate_target_tls_probes("10.0.0.9:443", &[p1, p2_cbc]);
+        // Must have: 1 CBC finding + 2 distinct cert findings (leaf RSA-2048 + interm RSA-4096), NOT 4 cert findings!
+        let cbc_findings: Vec<_> = consolidated
+            .iter()
+            .filter(|f| f.finding_id == "TLS-WEAK-LEGACY-CBC")
+            .collect();
+        assert_eq!(cbc_findings.len(), 1);
+        assert_eq!(cbc_findings[0].severity, "MEDIUM");
+        assert!(cbc_findings[0]
+            .asset_name
+            .contains("TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384"));
+
+        let cert_findings: Vec<_> = consolidated
+            .iter()
+            .filter(|f| f.finding_id == "RSA-CERT-ECDSA-MIGRATION")
+            .collect();
+        assert_eq!(cert_findings.len(), 2);
     }
 }

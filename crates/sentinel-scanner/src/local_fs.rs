@@ -10,8 +10,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use sentinel_core::cert_inspector::{
-    inspect_der_certificate, inspect_openssh_public_key_line, inspect_pem_certificates,
-    inspect_private_key_header_zeroized, PublicKeyInventory,
+    inspect_der_certificate, inspect_openssh_public_key_line_with_context,
+    inspect_pem_certificates, inspect_private_key_header_zeroized, KeyContextKind,
+    PublicKeyInventory,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -181,13 +182,27 @@ fn inspect_single_file(path: &Path, out: &mut Vec<LocalAssetDiscovery>) {
 
     // 3. Check OpenSSH public keys (`authorized_keys`, `*.pub`, `known_hosts`)
     if let Ok(text) = core::str::from_utf8(&raw) {
+        let is_known_hosts = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.eq_ignore_ascii_case("known_hosts"))
+            .unwrap_or(false);
+        let ctx = if is_known_hosts {
+            KeyContextKind::SshKnownHosts
+        } else {
+            KeyContextKind::SshHostOrAuthorizedKey
+        };
         let mut matched_ssh = false;
         for (line_no, line) in text.lines().enumerate() {
-            if let Ok(info) = inspect_openssh_public_key_line(line) {
+            if let Ok(info) = inspect_openssh_public_key_line_with_context(line, ctx) {
                 matched_ssh = true;
                 out.push(LocalAssetDiscovery {
                     path: format!("{display}:{}", line_no + 1),
-                    asset_kind: "ssh-public-key".to_string(),
+                    asset_kind: if is_known_hosts {
+                        "ssh-known-hosts-entry".to_string()
+                    } else {
+                        "ssh-public-key".to_string()
+                    },
                     key_info: info,
                 });
             }

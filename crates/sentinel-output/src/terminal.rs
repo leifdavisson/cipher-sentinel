@@ -45,11 +45,14 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
                     if p.is_pqc_hybrid_kex { "YES" } else { "NO" }
                 );
                 for c in &p.certificates {
+                    let bits_str = c
+                        .key_size_bits
+                        .map(|b| b.to_string())
+                        .unwrap_or_else(|| "unknown".to_string());
                     let _ = writeln!(
                         out,
-                        "        Cert: {}-{} | Sig: {} | Subject: {}",
+                        "        Cert: {}-{bits_str} | Sig: {} | Subject: {}",
                         c.algorithm,
-                        c.key_size_bits,
                         c.signature_algorithm.as_deref().unwrap_or("unknown"),
                         c.subject.as_deref().unwrap_or("n/a")
                     );
@@ -79,14 +82,22 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
             report.local_discoveries.len()
         );
         for d in &report.local_discoveries {
+            let bits_str = d
+                .key_info
+                .key_size_bits
+                .map(|b| b.to_string())
+                .unwrap_or_else(|| "unknown".to_string());
             let _ = writeln!(
                 out,
-                "* [{}] {} -> {}-{} ({})",
+                "* [{}] {} -> {}-{bits_str} ({})",
                 d.asset_kind,
                 d.path,
                 d.key_info.algorithm,
-                d.key_info.key_size_bits,
-                d.key_info.subject.as_deref().unwrap_or("no label")
+                d.key_info
+                    .parse_note
+                    .as_deref()
+                    .or(d.key_info.subject.as_deref())
+                    .unwrap_or("no label")
             );
         }
         let _ = writeln!(out);
