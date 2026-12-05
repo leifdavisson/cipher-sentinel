@@ -2,119 +2,199 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Sole module in the workspace permitted to open `std::net::TcpStream` sockets.
+//!
 //! Every public function requires `(SafeSocketAddr, ConnectionPermit, ProbeSlot)` by value,
 //! proving at compile time that IP filtering, rate limiting, and per-target connection budgets
 //! were enforced prior to any network syscall.
+//!
+//! Early Probe Exit Semantics:
+//! Because Cipher Sentinel stops intentionally after collecting `ServerHello` and `Certificate`
+//! (prior to sending `ClientKeyExchange` or `ClientFinished`), teardown closes the TCP transport
+//! (`Shutdown::Both`) as an intentional early probe exit rather than injecting an unencrypted
+//! TLS `close_notify` alert that would mismatch an active TLS 1.3 AEAD protection state.
 
 #![allow(clippy::disallowed_types)]
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::time::{Duration, Instant};
 
+use sentinel_core::tls_prober::PreparedTlsProbe;
 use sentinel_verified::permits::{ConnectionPermit, ProbeSlot, SafeSocketAddr};
-use sentinel_verified::tls_wire::{split_handshake_messages, TlsRecord, TlsRecordDeframer};
+use sentinel_verified::tls_wire::{
+    TlsRecord, TlsRecordDeframer, WireError, MAX_HANDSHAKE_BYTES,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NetShellError {
-    #[error("TCP I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    #[error("TCP connect refused by target: {0}")]
+    ConnectRefused(std::io::Error),
+    #[error("TCP connect timed out: {0}")]
+    ConnectTimedOut(std::io::Error),
+    #[error("TCP network/host unreachable: {0}")]
+    ConnectUnreachable(std::io::Error),
+    #[error("post-connect handshake I/O closed or timed out: {0}")]
+    PostConnectIo(std::io::Error),
     #[error("TLS wire deframing error: {0:?}")]
-    Wire(sentinel_verified::tls_wire::WireError),
+    Wire(WireError),
 }
 
-/// Sends a single TLS `ClientHello` record over a bounded TCP connection and reassembles
-/// response records until `Certificate` / `ServerHelloDone` / TLS 1.3 handshake records arrive or `timeout` elapses.
-pub fn exchange_tls_records(
+impl NetShellError {
+    pub const fn is_connect_refused_or_unreachable(&self) -> bool {
+        matches!(
+            self,
+            NetShellError::ConnectRefused(_) | NetShellError::ConnectUnreachable(_)
+        )
+    }
+
+    pub const fn is_connect_timeout(&self) -> bool {
+        matches!(self, NetShellError::ConnectTimedOut(_))
+    }
+}
+
+fn classify_connect_error(err: std::io::Error) -> NetShellError {
+    match err.kind() {
+        ErrorKind::ConnectionRefused => NetShellError::ConnectRefused(err),
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => NetShellError::ConnectTimedOut(err),
+        _ => NetShellError::ConnectUnreachable(err),
+    }
+}
+
+#[derive(Debug)]
+pub struct TlsExchangeOutcome {
+    pub records: Vec<TlsRecord>,
+    pub truncation_note: Option<String>,
+}
+
+/// Sends a prepared TLS `ClientHello` and reassembles handshake records up to `MAX_HANDSHAKE_BYTES`
+/// and `timeout` until the target `Certificate` (or `Alert` / `ServerHelloDone`) message is complete.
+pub fn exchange_tls_probe(
+    addr: SafeSocketAddr,
+    permit: ConnectionPermit,
+    slot: ProbeSlot,
+    probe: &PreparedTlsProbe,
+    timeout: Duration,
+) -> Result<TlsExchangeOutcome, NetShellError> {
+    exchange_tls_probe_bounded(addr, permit, slot, probe, timeout, MAX_HANDSHAKE_BYTES)
+}
+
+/// Bounded variant of `exchange_tls_probe` allowing tests or callers to configure `max_bytes` (`<= MAX_HANDSHAKE_BYTES`).
+pub fn exchange_tls_probe_bounded(
     addr: SafeSocketAddr,
     _permit: ConnectionPermit,
     _slot: ProbeSlot,
-    client_hello: &[u8],
+    probe: &PreparedTlsProbe,
     timeout: Duration,
-) -> Result<Vec<TlsRecord>, NetShellError> {
+    max_bytes: usize,
+) -> Result<TlsExchangeOutcome, NetShellError> {
     let deadline = Instant::now() + timeout;
-    let mut stream = TcpStream::connect_timeout(&addr.as_socket_addr(), timeout)?;
+    let mut stream =
+        TcpStream::connect_timeout(&addr.as_socket_addr(), timeout).map_err(classify_connect_error)?;
     stream.set_nodelay(true).ok();
-    stream.set_write_timeout(Some(timeout))?;
-    stream.set_read_timeout(Some(timeout))?;
+    stream
+        .set_write_timeout(Some(timeout))
+        .map_err(NetShellError::PostConnectIo)?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .map_err(NetShellError::PostConnectIo)?;
 
-    stream.write_all(client_hello)?;
-    stream.flush()?;
+    stream
+        .write_all(&probe.client_hello_record)
+        .map_err(NetShellError::PostConnectIo)?;
+    stream.flush().map_err(NetShellError::PostConnectIo)?;
 
-    let mut deframer = TlsRecordDeframer::new();
+    let mut deframer = TlsRecordDeframer::with_max_bytes(max_bytes);
     let mut records = Vec::new();
-    let mut chunk = [0u8; 8192];
-    let mut saw_server_hello = false;
-    let mut saw_tls12_cert = false;
-    let mut encrypted_record_count = 0usize;
+    let mut truncation_note = None;
+    let mut chunk = [0u8; 4096];
 
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
+            truncation_note = Some(format!(
+                "read deadline ({}ms) reached after {} bytes",
+                timeout.as_millis(),
+                deframer.total_ingested()
+            ));
             break;
         }
-        stream.set_read_timeout(Some(remaining.min(Duration::from_millis(800))))?;
+        stream
+            .set_read_timeout(Some(remaining.min(Duration::from_millis(800))))
+            .map_err(NetShellError::PostConnectIo)?;
 
         match stream.read(&mut chunk) {
-            Ok(0) => break, // Clean EOF from server
+            Ok(0) => break, // Server closed TCP stream
             Ok(n) => {
+                let headroom = deframer
+                    .max_bytes()
+                    .saturating_sub(deframer.total_ingested());
+                if n > headroom {
+                    if headroom > 0 {
+                        let _ = deframer.push_bytes(&chunk[..headroom]);
+                        while let Ok(Some(rec)) = deframer.pop_record() {
+                            records.push(rec);
+                        }
+                    }
+                    truncation_note = Some(format!(
+                        "byte limit ({} bytes) reached before Certificate finished",
+                        deframer.max_bytes()
+                    ));
+                    break;
+                }
+
                 deframer
                     .push_bytes(&chunk[..n])
                     .map_err(NetShellError::Wire)?;
                 while let Some(rec) = deframer.pop_record().map_err(NetShellError::Wire)? {
-                    match rec.content_type {
-                        0x15 => {
-                            // TLS Alert — stop immediately
-                            records.push(rec);
-                            graceful_close(stream);
-                            return Ok(records);
-                        }
-                        0x16 => {
-                            if let Ok(msgs) = split_handshake_messages(&rec.payload) {
-                                for (mtype, _, _) in msgs {
-                                    if mtype == 0x02 {
-                                        saw_server_hello = true;
-                                    }
-                                    if mtype == 11 || mtype == 14 {
-                                        saw_tls12_cert = true;
-                                    }
-                                }
-                            }
-                            records.push(rec);
-                        }
-                        0x17 => {
-                            encrypted_record_count += 1;
-                            records.push(rec);
-                        }
-                        _ => records.push(rec),
+                    let is_alert = rec.content_type == 0x15;
+                    records.push(rec);
+                    if is_alert {
+                        early_probe_transport_exit(stream);
+                        return Ok(TlsExchangeOutcome {
+                            records,
+                            truncation_note: None,
+                        });
                     }
                 }
 
-                // Stop reading as soon as we have TLS <= 1.2 Certificate, or sufficient TLS 1.3 encrypted records
-                if saw_tls12_cert || (saw_server_hello && encrypted_record_count >= 3) {
-                    break;
+                if probe.is_handshake_target_complete(&records) {
+                    early_probe_transport_exit(stream);
+                    return Ok(TlsExchangeOutcome {
+                        records,
+                        truncation_note: None,
+                    });
                 }
             }
-            Err(e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                if saw_server_hello {
+            Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
+                if !records.is_empty() {
+                    truncation_note = Some(format!(
+                        "read timeout after {} bytes ({} records collected)",
+                        deframer.total_ingested(),
+                        records.len()
+                    ));
                     break;
                 }
-                return Err(NetShellError::Io(e));
+                if Instant::now() >= deadline {
+                    early_probe_transport_exit(stream);
+                    return Err(NetShellError::PostConnectIo(e));
+                }
             }
             Err(e) => {
-                if saw_server_hello {
+                if !records.is_empty() {
+                    truncation_note = Some(format!("stream closed early: {e}"));
                     break;
                 }
-                return Err(NetShellError::Io(e));
+                early_probe_transport_exit(stream);
+                return Err(NetShellError::PostConnectIo(e));
             }
         }
     }
 
-    graceful_close(stream);
-    Ok(records)
+    early_probe_transport_exit(stream);
+    Ok(TlsExchangeOutcome {
+        records,
+        truncation_note,
+    })
 }
 
 /// Performs an unauthenticated SSH-2.0 banner + `SSH_MSG_KEXINIT` exchange capped at 32 KiB.
@@ -126,13 +206,20 @@ pub fn exchange_ssh_kexinit(
     timeout: Duration,
 ) -> Result<Vec<u8>, NetShellError> {
     let deadline = Instant::now() + timeout;
-    let mut stream = TcpStream::connect_timeout(&addr.as_socket_addr(), timeout)?;
+    let mut stream =
+        TcpStream::connect_timeout(&addr.as_socket_addr(), timeout).map_err(classify_connect_error)?;
     stream.set_nodelay(true).ok();
-    stream.set_write_timeout(Some(timeout))?;
-    stream.set_read_timeout(Some(timeout))?;
+    stream
+        .set_write_timeout(Some(timeout))
+        .map_err(NetShellError::PostConnectIo)?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .map_err(NetShellError::PostConnectIo)?;
 
-    stream.write_all(outbound_banner_and_kex)?;
-    stream.flush()?;
+    stream
+        .write_all(outbound_banner_and_kex)
+        .map_err(NetShellError::PostConnectIo)?;
+    stream.flush().map_err(NetShellError::PostConnectIo)?;
 
     let mut out = Vec::with_capacity(4096);
     let mut buf = [0u8; 4096];
@@ -141,12 +228,13 @@ pub fn exchange_ssh_kexinit(
         if remaining.is_zero() {
             break;
         }
-        stream.set_read_timeout(Some(remaining.min(Duration::from_millis(800))))?;
+        stream
+            .set_read_timeout(Some(remaining.min(Duration::from_millis(800))))
+            .map_err(NetShellError::PostConnectIo)?;
         match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
                 out.extend_from_slice(&buf[..n]);
-                // Stop once we have `SSH-` newline AND a complete binary KEXINIT frame
                 if let Some(nl) = out.iter().position(|&b| b == b'\n') {
                     let rem = &out[nl + 1..];
                     if rem.len() >= 5 {
@@ -157,31 +245,30 @@ pub fn exchange_ssh_kexinit(
                     }
                 }
             }
-            Err(e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
+            Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
                 if !out.is_empty() {
                     break;
                 }
-                return Err(NetShellError::Io(e));
+                early_probe_transport_exit(stream);
+                return Err(NetShellError::PostConnectIo(e));
             }
             Err(e) => {
                 if !out.is_empty() {
                     break;
                 }
-                return Err(NetShellError::Io(e));
+                early_probe_transport_exit(stream);
+                return Err(NetShellError::PostConnectIo(e));
             }
         }
     }
 
-    let _ = stream.shutdown(Shutdown::Both);
+    early_probe_transport_exit(stream);
     Ok(out)
 }
 
-fn graceful_close(mut stream: TcpStream) {
-    // Best-effort unencrypted TLS close_notify alert before TCP shutdown
-    let close_notify: [u8; 7] = [0x15, 0x03, 0x03, 0x00, 0x02, 0x01, 0x00];
-    let _ = stream.write_all(&close_notify);
+/// Intentional early probe transport teardown.
+/// Does NOT transmit a plaintext TLS `close_notify` alert, which would violate the active
+/// AEAD record protection state after a TLS 1.3 `ServerHello`.
+fn early_probe_transport_exit(stream: TcpStream) {
     let _ = stream.shutdown(Shutdown::Both);
 }

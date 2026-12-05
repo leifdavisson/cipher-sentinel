@@ -915,14 +915,20 @@ dependencies = [
 name = "sentinel-scanner"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "aes-gcm",
  "base64",
  "chrono",
+ "hkdf",
  "libc",
+ "ml-kem",
+ "rand",
  "sentinel-core",
  "sentinel-rules",
  "sentinel-verified",
  "serde",
+ "sha2",
  "thiserror 2.0.21",
+ "x25519-dalek",
  "zeroize",
 ]
 

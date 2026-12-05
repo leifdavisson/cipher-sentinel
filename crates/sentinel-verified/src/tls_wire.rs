@@ -215,25 +215,48 @@ pub struct TlsRecord {
     pub payload: Vec<u8>,
 }
 
-/// Bounded Sans-I/O TLS record deframer reassembling TCP chunks without exceeding `MAX_HANDSHAKE_BYTES`.
-#[derive(Debug, Default)]
+/// Bounded Sans-I/O TLS record deframer reassembling TCP chunks without exceeding `max_bytes` (`<= MAX_HANDSHAKE_BYTES`).
+#[derive(Debug)]
 pub struct TlsRecordDeframer {
     buf: Vec<u8>,
     total_ingested: usize,
+    max_bytes: usize,
+}
+
+impl Default for TlsRecordDeframer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TlsRecordDeframer {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            buf: Vec::new(),
+            total_ingested: 0,
+            max_bytes: MAX_HANDSHAKE_BYTES,
+        }
+    }
+
+    pub fn with_max_bytes(limit: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            total_ingested: 0,
+            max_bytes: limit.clamp(64, MAX_HANDSHAKE_BYTES),
+        }
     }
 
     pub const fn total_ingested(&self) -> usize {
         self.total_ingested
     }
 
+    pub const fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
     pub fn push_bytes(&mut self, chunk: &[u8]) -> Result<(), WireError> {
         let next_total = self.total_ingested.saturating_add(chunk.len());
-        if next_total > MAX_HANDSHAKE_BYTES {
+        if next_total > self.max_bytes {
             return Err(WireError::BufferLimitExceeded);
         }
         self.total_ingested = next_total;
