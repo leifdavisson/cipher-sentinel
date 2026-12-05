@@ -33,6 +33,28 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses bans sources
+      - name: Run cargo-vet supply-chain audit (Mozilla / Google / ISRG / Bytecode Alliance)
+        run: |
+          curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall -y cargo-vet
+          cargo vet --locked
+      - name: Block opaque binary blobs in repository (post-xz defense)
+        run: |
+          bad_files=$(git ls-files | grep -Ei '\.(bin|der|pfx|p12|jks|so|dll|dylib|exe|o|a|tar|gz|xz|zst|zip)$' || true)
+          if [ -n "$bad_files" ]; then
+            echo "FAIL: Opaque binary artifacts are not permitted in git; generate test fixtures in Rust code:"
+            echo "$bad_files"
+            exit 1
+          fi
+
+  dependency-diff-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: moderate
 
   kani-formal-verification:
     runs-on: ubuntu-latest
