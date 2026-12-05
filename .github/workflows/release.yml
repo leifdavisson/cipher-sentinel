@@ -7,6 +7,9 @@ on:
   push:
     tags:
       - "v*"
+    branches:
+      - "rc/*"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -22,26 +25,32 @@ jobs:
             os: ubuntu-latest
             archive: sentinel-linux-x86_64.tar.gz
             bin: sentinel
+            native_exec: true
           - target: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
             archive: sentinel-linux-aarch64.tar.gz
             bin: sentinel
+            native_exec: true
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             archive: sentinel-windows-x86_64.zip
             bin: sentinel.exe
+            native_exec: true
           - target: aarch64-pc-windows-msvc
             os: windows-latest
             archive: sentinel-windows-aarch64.zip
             bin: sentinel.exe
+            native_exec: false
           - target: x86_64-apple-darwin
             os: macos-latest
             archive: sentinel-macos-x86_64.tar.gz
             bin: sentinel
+            native_exec: false
           - target: aarch64-apple-darwin
             os: macos-latest
             archive: sentinel-macos-aarch64.tar.gz
             bin: sentinel
+            native_exec: true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -53,30 +62,94 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Compile release binary
         run: cargo build --release --target ${{ matrix.target }} -p sentinel-cli --bin sentinel
-      - name: Package archive with AGPL-3.0-only §6 notices (Unix)
+      - name: Package & verify archive + smoke-test (Unix)
         if: runner.os != 'Windows'
         run: |
+          set -euo pipefail
+          CARGO_VER=$(grep -m1 '^version = "' Cargo.toml | cut -d'"' -f2)
           mkdir -p pkg
-          cp target/${{ matrix.target }}/release/${{ matrix.bin }} pkg/
-          cp LICENSE SOURCE_OFFER.md THIRD_PARTY_NOTICES.md README.md pkg/
-          tar -C pkg -czf ${{ matrix.archive }} .
-      - name: Package archive with AGPL-3.0-only §6 notices (Windows)
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" pkg/
+          cp LICENSE SOURCE_OFFER.md THIRD_PARTY_NOTICES.md README.md CHANGELOG.md pkg/
+          tar -C pkg -czf "${{ matrix.archive }}" .
+
+          mkdir -p verify_unpack
+          tar -C verify_unpack -xzf "${{ matrix.archive }}"
+          for req in "${{ matrix.bin }}" LICENSE SOURCE_OFFER.md THIRD_PARTY_NOTICES.md README.md CHANGELOG.md; do
+            test -s "verify_unpack/${req}"
+          done
+
+          if [ "${{ matrix.native_exec }}" = "true" ]; then
+            chmod +x "verify_unpack/${{ matrix.bin }}"
+            GOT_VER=$("./verify_unpack/${{ matrix.bin }}" --version | tr -d '\r')
+            echo "Native smoke-test (${{ matrix.target }}): ${GOT_VER}"
+            test "${GOT_VER}" = "sentinel ${CARGO_VER}"
+            "./verify_unpack/${{ matrix.bin }}" rules-validate
+            "./verify_unpack/${{ matrix.bin }}" --license >/dev/null
+          else
+            FILE_DESC=$(file "verify_unpack/${{ matrix.bin }}")
+            echo "BUILD-ONLY (${{ matrix.target }}): ${FILE_DESC}"
+            echo "${FILE_DESC}" | grep -q "x86_64"
+          fi
+      - name: Package & verify archive + smoke-test (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $cargoVer = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           New-Item -ItemType Directory -Force -Path pkg | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" pkg/
-          Copy-Item LICENSE, SOURCE_OFFER.md, THIRD_PARTY_NOTICES.md, README.md pkg/
-          Compress-Archive -Path pkg/* -DestinationPath ${{ matrix.archive }}
+          Copy-Item LICENSE, SOURCE_OFFER.md, THIRD_PARTY_NOTICES.md, README.md, CHANGELOG.md pkg/
+          Compress-Archive -Path pkg/* -DestinationPath "${{ matrix.archive }}" -Force
+
+          New-Item -ItemType Directory -Force -Path verify_unpack | Out-Null
+          Expand-Archive -Path "${{ matrix.archive }}" -DestinationPath verify_unpack -Force
+          foreach ($req in @("${{ matrix.bin }}", "LICENSE", "SOURCE_OFFER.md", "THIRD_PARTY_NOTICES.md", "README.md", "CHANGELOG.md")) {
+            $item = Get-Item "verify_unpack/$req"
+            if ($item.Length -le 0) { throw "Empty required file in archive: $req" }
+          }
+
+          if ("${{ matrix.native_exec }}" -eq "true") {
+            $gotVer = (& ".\verify_unpack\${{ matrix.bin }}" --version).Trim()
+            Write-Host "Native smoke-test (${{ matrix.target }}): $gotVer"
+            if ($gotVer -ne "sentinel $cargoVer") {
+              throw "Version mismatch: expected 'sentinel $cargoVer', got '$gotVer'"
+            }
+            & ".\verify_unpack\${{ matrix.bin }}" rules-validate
+            if ($LASTEXITCODE -ne 0) { throw "rules-validate failed on Windows x86_64" }
+          } else {
+            $bytes = [System.IO.File]::ReadAllBytes("verify_unpack/${{ matrix.bin }}")
+            $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+            $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+            if ($machine -ne 0xAA64) {
+              throw ("Expected PE32+ ARM64 machine 0xAA64, got 0x{0:X4}" -f $machine)
+            }
+            Write-Host ("BUILD-ONLY (${{ matrix.target }}): Verified PE32+ ARM64 (0x{0:X4}) binary & archive contents; not executed on native Windows ARM64 runner." -f $machine)
+          }
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.archive }}
+          name: bin-${{ matrix.target }}
           path: ${{ matrix.archive }}
 
-  publish-container:
-    runs-on: ubuntu-latest
+  build-container-arch:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux/amd64
+            arch_slug: amd64
+          - os: ubuntu-24.04-arm
+            platform: linux/arm64
+            arch_slug: arm64
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Compute image tag metadata
+        id: meta
+        run: |
+          REPO_LC=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          CARGO_VER=$(grep -m1 '^version = "' Cargo.toml | cut -d'"' -f2)
+          echo "image_arch=ghcr.io/${REPO_LC}:${CARGO_VER}-${{ matrix.arch_slug }}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -86,6 +159,187 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ matrix.platform }}
+          provenance: false
           push: true
-          tags: ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+          tags: ${{ steps.meta.outputs.image_arch }}
+
+  merge-container-manifest:
+    needs: build-container-arch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create multi-arch OCI manifest on GHCR
+        run: |
+          set -euo pipefail
+          REPO_LC=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          CARGO_VER=$(grep -m1 '^version = "' Cargo.toml | cut -d'"' -f2)
+          docker buildx imagetools create \
+            -t "ghcr.io/${REPO_LC}:${CARGO_VER}" \
+            "ghcr.io/${REPO_LC}:${CARGO_VER}-amd64" \
+            "ghcr.io/${REPO_LC}:${CARGO_VER}-arm64"
+          docker buildx imagetools inspect "ghcr.io/${REPO_LC}:${CARGO_VER}"
+
+  validate-published-container:
+    needs: merge-container-manifest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux/amd64
+          - os: ubuntu-24.04-arm
+            platform: linux/arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull & smoke-test published multi-arch container natively (${{ matrix.platform }})
+        run: |
+          set -euo pipefail
+          REPO_LC=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          CARGO_VER=$(grep -m1 '^version = "' Cargo.toml | cut -d'"' -f2)
+          IMG="ghcr.io/${REPO_LC}:${CARGO_VER}"
+          docker pull --platform "${{ matrix.platform }}" "${IMG}"
+          GOT_VER=$(docker run --rm --network=none --read-only --cap-drop=ALL "${IMG}" --version | tr -d '\r')
+          echo "Published container (${{ matrix.platform }}) version: ${GOT_VER}"
+          test "${GOT_VER}" = "sentinel ${CARGO_VER}"
+          docker run --rm --network=none --read-only --cap-drop=ALL "${IMG}" rules-validate
+          docker run --rm --network=none --read-only --cap-drop=ALL "${IMG}" --license >/dev/null
+
+  stage-draft-release:
+    needs:
+      - build-binaries
+      - validate-published-container
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: release_assets
+          merge-multiple: true
+      - name: Verify all 6 promised archives, generate SHA256SUMS, and stage Draft Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          GH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CARGO_VER=$(grep -m1 '^version = "' Cargo.toml | cut -d'"' -f2)
+          REPO_LC=$(echo "${GH_REPO}" | tr '[:upper:]' '[:lower:]')
+
+          EXPECTED_ARCHIVES=(
+            "sentinel-linux-x86_64.tar.gz"
+            "sentinel-linux-aarch64.tar.gz"
+            "sentinel-windows-x86_64.zip"
+            "sentinel-windows-aarch64.zip"
+            "sentinel-macos-x86_64.tar.gz"
+            "sentinel-macos-aarch64.tar.gz"
+          )
+          for a in "${EXPECTED_ARCHIVES[@]}"; do
+            test -s "release_assets/${a}"
+          done
+
+          (
+            cd release_assets
+            sha256sum "${EXPECTED_ARCHIVES[@]}" > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+
+          {
+            cat docs/VERIFICATION_SUMMARY_RC1.md
+            echo ""
+            echo "---"
+            echo ""
+            echo "## 4. Automated Single-Commit Build Provenance & Checksums"
+            echo ""
+            echo "- **Built From Commit SHA:** \`${GH_SHA}\`"
+            echo "- **Verified CLI & Container Version:** \`sentinel ${CARGO_VER}\`"
+            echo "- **Validated Multi-Arch Container (\`linux/amd64\` + \`linux/arm64\`):** \`ghcr.io/${REPO_LC}:${CARGO_VER}\`"
+            echo ""
+            echo "### \`SHA256SUMS\`"
+            echo '```text'
+            cat release_assets/SHA256SUMS
+            echo '```'
+          } > release_assets/VERIFICATION_SUMMARY.md
+
+          export CARGO_VER
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import urllib.parse
+          import urllib.request
+
+          token = os.environ["GITHUB_TOKEN"]
+          repo = os.environ["GH_REPO"]
+          sha = os.environ["GH_SHA"]
+          ver = os.environ["CARGO_VER"]
+          draft_tag = f"v{ver}"
+
+          def api(method, url, payload=None, content_type="application/json"):
+              data = None
+              if payload is not None:
+                  data = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+              req = urllib.request.Request(url, data=data, method=method)
+              req.add_header("Authorization", f"Bearer {token}")
+              req.add_header("Accept", "application/vnd.github+json")
+              req.add_header("X-GitHub-Api-Version", "2022-11-28")
+              if data is not None:
+                  req.add_header("Content-Type", content_type)
+              with urllib.request.urlopen(req) as resp:
+                  raw = resp.read()
+                  return json.loads(raw.decode("utf-8")) if raw else None
+
+          releases = api("GET", f"https://api.github.com/repos/{repo}/releases?per_page=30")
+          for r in releases:
+              if r.get("draft") is True and r.get("tag_name") == draft_tag:
+                  api("DELETE", f"https://api.github.com/repos/{repo}/releases/{r['id']}")
+
+          body_md = pathlib.Path("release_assets/VERIFICATION_SUMMARY.md").read_text(encoding="utf-8")
+          created = api(
+              "POST",
+              f"https://api.github.com/repos/{repo}/releases",
+              {
+                  "tag_name": draft_tag,
+                  "target_commitish": sha,
+                  "name": f"v{ver} (Draft Release Candidate — Pre-Tag Verification)",
+                  "body": body_md,
+                  "draft": True,
+                  "prerelease": True,
+              },
+          )
+          assert created["draft"] is True, "Release MUST remain a draft!"
+          rel_id = created["id"]
+
+          assets_to_upload = sorted(pathlib.Path("release_assets").iterdir())
+          assert len(assets_to_upload) == 8, f"Expected 8 files in release_assets, found {len(assets_to_upload)}"
+          for path in assets_to_upload:
+              q = urllib.parse.urlencode({"name": path.name})
+              up_url = f"https://uploads.github.com/repos/{repo}/releases/{rel_id}/assets?{q}"
+              res = api("POST", up_url, path.read_bytes(), content_type="application/octet-stream")
+              assert res["state"] == "uploaded", f"Upload incomplete for {path.name}: {res}"
+              print(f"Uploaded draft asset: {path.name} ({res['size']} bytes)")
+
+          verified = api("GET", f"https://api.github.com/repos/{repo}/releases/{rel_id}")
+          assert verified["draft"] is True
+          assert len(verified["assets"]) == 8
+          print(f"SUCCESS: Staged Draft Release id={rel_id} url={verified['html_url']} with {len(verified['assets'])} assets.")
+          PY
+
+          if git ls-remote --tags origin | grep -E "refs/tags/v0\.1\.0-alpha\.2"; then
+            echo "FAIL: Unexpected v0.1.0-alpha.2* tag exists in remote repository!"
+            exit 1
+          fi
+          echo "OK: Confirmed zero v0.1.0-alpha.2* git tags exist on origin."

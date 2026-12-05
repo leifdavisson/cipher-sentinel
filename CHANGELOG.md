@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-alpha.2-rc.1] - 2026-12-05
+
+### Fixed
+- **CBOM Schema Validation & SSH Observation Export (`#1`):**
+  - Pinned offline [OWASP CycloneDX 1.6](https://github.com/CycloneDX/specification) (`schemas/bom-1.6.schema.json`) and [OASIS SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) (`schemas/sarif-2.1.0.schema.json`) schemas with strict RFC 3339 UTC `date-time` checking in [`python-jsonschema`](https://github.com/python-jsonschema/jsonschema) (`scripts/validate-schemas.py`).
+  - Replaced internal `primitive: "kex"` labels with valid CycloneDX 1.6 enums (`key-agree` for X25519/ECDHE, `kem` for ML-KEM, and `combiner` plus constituent `kem` + `key-agree` components for hybrid `X25519MLKEM768` / `mlkem768x25519-sha256`), emitted RFC 3339 UTC `notValidBefore` / `notValidAfter` timestamps via [`chrono`](https://github.com/chronotope/chrono), enforced referential integrity across `signatureAlgorithmRef` / `subjectPublicKeyRef` / `algorithmRef`, and exported SSH `KEXINIT` observations (`ssh://` target prefix supported).
+- **Measured PKCS#1 Key Sizing, Legacy CBC Rule, SSH/TLS Remediation & Cert Deduplication (`#2`):**
+  - Added pure-Rust ASN.1 DER PKCS#1 `RSAPrivateKey` ([RFC 8017](https://www.rfc-editor.org/rfc/rfc8017)) and unencrypted PKCS#8 `PrivateKeyInfo` ([RFC 5208](https://www.rfc-editor.org/rfc/rfc5208)) modulus bit-length parsing inside [`zeroize`](https://github.com/RustCrypto/utils/tree/master/zeroize) buffers. Encrypted or malformed keys remain `key_size_bits: None` (`UNVERIFIED-KEY-SIZE-UNKNOWN`, `INFO`) with an explicit diagnostic reason instead of inferring `2048` bits.
+  - Added `TLS-WEAK-LEGACY-CBC` (`MEDIUM`) with probe/cipher acceptance evidence, separated `RSA-CERT-ECDSA-MIGRATION` from `SSH-RSA-KEY-ED25519-MIGRATION` and `SSH-KNOWN-HOSTS-RSA-ENTRY` (eliminating [Certbot](https://github.com/certbot/certbot) steps on SSH files), and consolidated repeated TLS probe certificate findings per `(target, sha256_fingerprint)`.
+- **Transport vs. Protocol Separation, Dual-Stack Fallback & TLS 1.3 Multi-Record Reassembly (`#3`):**
+  - Separated TCP `ConnectionRefused`/`Unreachable` (short-circuiting dead `(ip, port)` immediately: measured **3.035s / 18 connects -> 0.009s / 2 connects** across 2 refused ports in `--mode extensive` at `5 rps`) from `ConnectTimedOut` (capped at `2` attempts per target) and post-connect protocol/cipher rejections (continuing remaining probes).
+  - Added dual-stack (`AAAA` -> `A`) address fallback within `TargetBudget` while preserving hostname SNI and recording `answered_addr`.
+  - Replaced the 3-record TLS 1.3 cutoff with byte- and deadline-bounded handshake reassembly (verified on 5-record [`ml-kem`](https://github.com/RustCrypto/KEMs) `X25519MLKEM768` chains, reporting `CertCollectionStatus::Incomplete` on truncation) and removed plaintext `close_notify` alerts in favor of documented early transport probe exit.
+- **Formal Proof Documentation, `Certificate`-List Kani Harness & `--fail-on` Exit Gating (`#4`):**
+  - Rewrote `PROOF.md` with exact assertions, symbolic/unwind bounds, and uncovered scope across **11** [Kani Rust Verifier](https://github.com/model-checking/kani) ([CBMC](https://github.com/diffblue/cbmc)) harnesses, adding `prove_certificate_der_list_parser_bounded`.
+  - Added opt-in `--fail-on <info|low|medium|high|critical>` with distinct exit codes (`0` clean/report-only, `1` policy threshold violation after flushing output, `2` CLI/config error, `3` operational/incomplete scan error).
+- **Release Pipeline, Line-Ending Guards & Native Multi-Arch Container Validation (`#5`):**
+  - Added `.gitattributes` (`*.sh text eol=lf`) verified on `windows-latest` CI, moved `linux/arm64` container builds from QEMU emulation to native `ubuntu-24.04-arm` runners with GHCR pull/smoke validation on both `linux/amd64` and `linux/arm64`, and staged verified Draft Release assets (`6` archives + `SHA256SUMS` + `VERIFICATION_SUMMARY.md`).
+  - *Known Open Scope:* Multi-target network scans remain sequential under the global `RateLimiter` (bounded worker-pool concurrency tracked separately); `sentinel-macos-x86_64.tar.gz` and `sentinel-windows-aarch64.zip` are cross-compiled and verified (`build-only`) without native target hardware execution in CI.
+
 ## [0.1.0-alpha.1] - 2026-12-05
 
 ### Added

@@ -22,11 +22,15 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
     if !report.target_outcomes.is_empty() {
         let _ = writeln!(out, "--- Network Targets ---");
         for t in &report.target_outcomes {
+            let addr_note = match (&t.answered_addr, &t.resolved_ip) {
+                (Some(ans), _) => format!("Answered: {ans}"),
+                (None, Some(res)) => format!("Answered: none, Resolved: {res}"),
+                (None, None) => "Answered: none (unresolved)".to_string(),
+            };
             let _ = writeln!(
                 out,
-                "* Target: {} (IP: {}) | Connections Used: {}/{}",
+                "* Target: {} ({addr_note}) | Connections Used: {}/{}",
                 t.target,
-                t.resolved_ip.as_deref().unwrap_or("unresolved"),
                 t.connections_used,
                 t.max_connection_budget
             );
@@ -45,11 +49,14 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
                     if p.is_pqc_hybrid_kex { "YES" } else { "NO" }
                 );
                 for c in &p.certificates {
+                    let bits_str = c
+                        .key_size_bits
+                        .map(|b| b.to_string())
+                        .unwrap_or_else(|| "unknown".to_string());
                     let _ = writeln!(
                         out,
-                        "        Cert: {}-{} | Sig: {} | Subject: {}",
+                        "        Cert: {}-{bits_str} | Sig: {} | Subject: {}",
                         c.algorithm,
-                        c.key_size_bits,
                         c.signature_algorithm.as_deref().unwrap_or("unknown"),
                         c.subject.as_deref().unwrap_or("n/a")
                     );
@@ -79,14 +86,22 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
             report.local_discoveries.len()
         );
         for d in &report.local_discoveries {
+            let bits_str = d
+                .key_info
+                .key_size_bits
+                .map(|b| b.to_string())
+                .unwrap_or_else(|| "unknown".to_string());
             let _ = writeln!(
                 out,
-                "* [{}] {} -> {}-{} ({})",
+                "* [{}] {} -> {}-{bits_str} ({})",
                 d.asset_kind,
                 d.path,
                 d.key_info.algorithm,
-                d.key_info.key_size_bits,
-                d.key_info.subject.as_deref().unwrap_or("no label")
+                d.key_info
+                    .parse_note
+                    .as_deref()
+                    .or(d.key_info.subject.as_deref())
+                    .unwrap_or("no label")
             );
         }
         let _ = writeln!(out);

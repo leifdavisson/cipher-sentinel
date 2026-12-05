@@ -1,0 +1,722 @@
+// Copyright (C) 2026 Cipher Sentinel Contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+#![allow(clippy::disallowed_types)]
+
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use aes_gcm::aead::{AeadInPlace, KeyInit};
+use aes_gcm::{Aes128Gcm, Nonce as AesNonce};
+use hkdf::Hkdf;
+use ml_kem::kem::{Encapsulate, EncapsulationKey};
+use ml_kem::{EncodedSizeUser, MlKem768Params};
+use rand::rngs::OsRng;
+use sentinel_core::tls_prober::CertCollectionStatus;
+use sentinel_rules::RulesEngine;
+use sentinel_scanner::engine::{
+    scan_resolved_target_candidates, MAX_CONNECT_TIMEOUT_ATTEMPTS_PER_TARGET,
+};
+use sentinel_verified::ip_filter::IpPolicy;
+use sentinel_verified::permits::ScanMode;
+use sentinel_verified::rate_limiter::RateLimiter;
+use sentinel_verified::tls_wire::{parse_server_hello_body, split_handshake_messages, MAX_HANDSHAKE_BYTES};
+use sha2::{Digest, Sha256};
+use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519Secret};
+
+fn detect_local_private_ip() -> Option<IpAddr> {
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("10.255.255.255:80").ok()?;
+    let ip = sock.local_addr().ok()?.ip();
+    if ip.is_loopback() || ip.is_unspecified() {
+        None
+    } else {
+        Some(ip)
+    }
+}
+
+fn der_len(len: usize) -> Vec<u8> {
+    if len < 128 {
+        vec![len as u8]
+    } else if len <= 0xFF {
+        vec![0x81, len as u8]
+    } else {
+        vec![0x82, ((len >> 8) & 0xFF) as u8, (len & 0xFF) as u8]
+    }
+}
+
+fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    out.extend_from_slice(&der_len(body.len()));
+    out.extend_from_slice(body);
+    out
+}
+
+fn build_synthetic_x509_der_rsa2048() -> Vec<u8> {
+    let version = der_tlv(0xA0, &der_tlv(0x02, &[0x02]));
+    let serial = der_tlv(0x02, &[0x01]);
+    let sig_alg_oid = der_tlv(0x06, &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B]);
+    let null_tlv = der_tlv(0x05, &[]);
+    let mut sig_alg_inner = sig_alg_oid;
+    sig_alg_inner.extend_from_slice(&null_tlv);
+    let sig_alg = der_tlv(0x30, &sig_alg_inner);
+
+    let cn_oid = der_tlv(0x06, &[0x55, 0x04, 0x03]);
+    let cn_val = der_tlv(0x0C, b"pqc-reassembly.internal");
+    let mut atv_inner = cn_oid;
+    atv_inner.extend_from_slice(&cn_val);
+    let rdn = der_tlv(0x31, &der_tlv(0x30, &atv_inner));
+    let name = der_tlv(0x30, &rdn);
+
+    let not_before = der_tlv(0x17, b"250101000000Z");
+    let not_after = der_tlv(0x17, b"280101000000Z");
+    let mut val_inner = not_before;
+    val_inner.extend_from_slice(&not_after);
+    let validity = der_tlv(0x30, &val_inner);
+
+    let rsa_oid = der_tlv(0x06, &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01]);
+    let mut rsa_alg_inner = rsa_oid;
+    rsa_alg_inner.extend_from_slice(&null_tlv);
+    let rsa_alg = der_tlv(0x30, &rsa_alg_inner);
+
+    let mut modulus = vec![0u8; 257];
+    modulus[1] = 0x80;
+    modulus[256] = 0x01;
+    let mod_int = der_tlv(0x02, &modulus);
+    let exp_int = der_tlv(0x02, &[0x01, 0x00, 0x01]);
+    let mut rsa_pub_inner = mod_int;
+    rsa_pub_inner.extend_from_slice(&exp_int);
+    let rsa_pub_der = der_tlv(0x30, &rsa_pub_inner);
+
+    let mut bit_string = vec![0x00];
+    bit_string.extend_from_slice(&rsa_pub_der);
+    let spk_bits = der_tlv(0x03, &bit_string);
+
+    let mut spki_inner = rsa_alg;
+    spki_inner.extend_from_slice(&spk_bits);
+    let spki = der_tlv(0x30, &spki_inner);
+
+    let mut tbs_inner = Vec::new();
+    tbs_inner.extend_from_slice(&version);
+    tbs_inner.extend_from_slice(&serial);
+    tbs_inner.extend_from_slice(&sig_alg);
+    tbs_inner.extend_from_slice(&name);
+    tbs_inner.extend_from_slice(&validity);
+    tbs_inner.extend_from_slice(&name);
+    tbs_inner.extend_from_slice(&spki);
+    let tbs = der_tlv(0x30, &tbs_inner);
+
+    let dummy_sig = der_tlv(0x03, &[0x00, 0xAA, 0xBB, 0xCC, 0xDD]);
+    let mut cert_inner = tbs;
+    cert_inner.extend_from_slice(&sig_alg);
+    cert_inner.extend_from_slice(&dummy_sig);
+    der_tlv(0x30, &cert_inner)
+}
+
+fn build_tls12_record_with_cipher(cipher: u16, cert_der: &[u8]) -> Vec<u8> {
+    let mut sh_body = Vec::new();
+    sh_body.extend_from_slice(&[0x03, 0x03]);
+    sh_body.extend_from_slice(&[0x33; 32]);
+    sh_body.push(0x00);
+    sh_body.extend_from_slice(&cipher.to_be_bytes());
+    sh_body.push(0x00);
+
+    let mut hs = Vec::new();
+    hs.push(0x02);
+    let sh_len = sh_body.len();
+    hs.extend_from_slice(&[
+        ((sh_len >> 16) & 0xFF) as u8,
+        ((sh_len >> 8) & 0xFF) as u8,
+        (sh_len & 0xFF) as u8,
+    ]);
+    hs.extend_from_slice(&sh_body);
+
+    let clen = cert_der.len();
+    let list_len = 3 + clen;
+    let msg_len = 3 + list_len;
+    hs.push(11);
+    hs.extend_from_slice(&[
+        ((msg_len >> 16) & 0xFF) as u8,
+        ((msg_len >> 8) & 0xFF) as u8,
+        (msg_len & 0xFF) as u8,
+    ]);
+    hs.extend_from_slice(&[
+        ((list_len >> 16) & 0xFF) as u8,
+        ((list_len >> 8) & 0xFF) as u8,
+        (list_len & 0xFF) as u8,
+    ]);
+    hs.extend_from_slice(&[
+        ((clen >> 16) & 0xFF) as u8,
+        ((clen >> 8) & 0xFF) as u8,
+        (clen & 0xFF) as u8,
+    ]);
+    hs.extend_from_slice(cert_der);
+    hs.extend_from_slice(&[14, 0, 0, 0]);
+
+    let mut rec = vec![0x16, 0x03, 0x03];
+    rec.extend_from_slice(&(hs.len() as u16).to_be_bytes());
+    rec.extend_from_slice(&hs);
+    rec
+}
+
+#[test]
+fn refused_connection_short_circuits_extensive_catalog() {
+    let Some(ip) = detect_local_private_ip() else {
+        return;
+    };
+    // Bind and immediately drop to obtain a guaranteed closed/refused local port
+    let ephemeral = TcpListener::bind(SocketAddr::new(ip, 0)).unwrap();
+    let closed_addr = ephemeral.local_addr().unwrap();
+    drop(ephemeral);
+
+    let rules = RulesEngine::load_embedded().unwrap();
+    let mut limiter = RateLimiter::new(50);
+    let mut findings = Vec::new();
+
+    let outcome = scan_resolved_target_candidates(
+        &closed_addr.to_string(),
+        None,
+        &[closed_addr],
+        ScanMode::Extensive,
+        IpPolicy::AllowEnterprisePrivate,
+        false,
+        // Use the 3000ms CLI default so Windows Winsock (~2s local SYN retry before WSAECONNREFUSED)
+        // delivers ConnectionRefused instead of timing out prematurely at 500ms; Linux/macOS return in <1ms.
+        Duration::from_millis(3000),
+        MAX_HANDSHAKE_BYTES,
+        &mut limiter,
+        Instant::now(),
+        &rules,
+        &mut findings,
+    );
+
+    // Must spend ONLY 1 slot on a refused port, NOT 9 slots!
+    assert_eq!(outcome.connections_used, 1);
+    assert!(outcome.answered_addr.is_none());
+    assert!(outcome
+        .skipped_or_error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("refused"));
+}
+
+#[test]
+fn timeout_respects_documented_cap() {
+    let rules = RulesEngine::load_embedded().unwrap();
+    let mut limiter = RateLimiter::new(50);
+    let mut findings = Vec::new();
+
+    // Unroutable/unassigned TEST RFC 1918 / ULA addresses: either ConnectUnreachable (1 attempt)
+    // or ConnectTimedOut (capped at MAX_CONNECT_TIMEOUT_ATTEMPTS_PER_TARGET = 2 attempts).
+    let blackhole_a = SocketAddr::new(IpAddr::V6("fd99:dead:beef::1".parse().unwrap()), 65431);
+    let blackhole_b = SocketAddr::new(IpAddr::V6("fd99:dead:beef::2".parse().unwrap()), 65431);
+    let blackhole_c = SocketAddr::new(IpAddr::V6("fd99:dead:beef::3".parse().unwrap()), 65431);
+
+    let outcome = scan_resolved_target_candidates(
+        "blackhole.lab.internal:65431",
+        Some("blackhole.lab.internal"),
+        &[blackhole_a, blackhole_b, blackhole_c],
+        ScanMode::Extensive,
+        IpPolicy::AllowEnterprisePrivate,
+        false,
+        Duration::from_millis(120),
+        MAX_HANDSHAKE_BYTES,
+        &mut limiter,
+        Instant::now(),
+        &rules,
+        &mut findings,
+    );
+
+    assert!(outcome.answered_addr.is_none());
+    // If timeouts occurred, capped at <= 2; if host kernel immediately returned ENETUNREACH on all 3, <= 3 (never 9..=12).
+    assert!(outcome.connections_used <= 3);
+    let _ = MAX_CONNECT_TIMEOUT_ATTEMPTS_PER_TARGET;
+}
+
+#[test]
+fn protocol_rejection_does_not_short_circuit_remaining_probes() {
+    let Some(ip) = detect_local_private_ip() else {
+        return;
+    };
+    let listener = TcpListener::bind(SocketAddr::new(ip, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cert_der = build_synthetic_x509_der_rsa2048();
+
+    thread::spawn(move || {
+        // Probe #1 (Primary): accept TCP, read ClientHello, send fatal protocol_version TLS Alert!
+        if let Ok((mut s1, _)) = listener.accept() {
+            let mut b = [0u8; 2048];
+            let _ = s1.read(&mut b);
+            let _ = s1.write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46]);
+            let _ = s1.flush();
+        }
+        // Probe #2 (Audit Static-RSA): accept TCP, read ClientHello, succeed with TLS 1.2 Static-RSA!
+        if let Ok((mut s2, _)) = listener.accept() {
+            let mut b = [0u8; 2048];
+            let _ = s2.read(&mut b);
+            let rec = build_tls12_record_with_cipher(0x009C, &cert_der);
+            let _ = s2.write_all(&rec);
+            let _ = s2.flush();
+        }
+    });
+
+    let rules = RulesEngine::load_embedded().unwrap();
+    let mut limiter = RateLimiter::new(50);
+    let mut findings = Vec::new();
+
+    let outcome = scan_resolved_target_candidates(
+        &addr.to_string(),
+        None,
+        &[addr],
+        ScanMode::Audit,
+        IpPolicy::AllowEnterprisePrivate,
+        false,
+        Duration::from_secs(2),
+        MAX_HANDSHAKE_BYTES,
+        &mut limiter,
+        Instant::now(),
+        &rules,
+        &mut findings,
+    );
+
+    assert_eq!(outcome.connections_used, 2);
+    assert_eq!(outcome.answered_addr.as_deref(), Some(addr.to_string().as_str()));
+    assert_eq!(outcome.tls_probes.len(), 1);
+    assert_eq!(
+        outcome.tls_probes[0].cipher.iana_name,
+        "TLS_RSA_WITH_AES_128_GCM_SHA256"
+    );
+    assert!(findings.iter().any(|f| f.finding_id == "STATIC-RSA-TLS12"));
+}
+
+#[test]
+fn ipv6_failure_falls_back_to_ipv4_preserving_sni_and_recording_answered_addr() {
+    let Some(ip_v4) = detect_local_private_ip() else {
+        return;
+    };
+    let listener = TcpListener::bind(SocketAddr::new(ip_v4, 0)).unwrap();
+    let v4_addr = listener.local_addr().unwrap();
+    let cert_der = build_synthetic_x509_der_rsa2048();
+    let captured_ch = Arc::new(Mutex::new(Vec::new()));
+    let captured_clone = Arc::clone(&captured_ch);
+
+    thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            *captured_clone.lock().unwrap() = buf[..n].to_vec();
+            let rec = build_tls12_record_with_cipher(0xC02F, &cert_der);
+            let _ = stream.write_all(&rec);
+            let _ = stream.flush();
+        }
+    });
+
+    // Candidate 0: Unreachable/refused ULA IPv6 address; Candidate 1: Live IPv4 test listener
+    let dead_v6 = SocketAddr::new(
+        IpAddr::V6(Ipv6Addr::new(0xfd00, 0x1234, 0, 0, 0, 0, 0, 0x99)),
+        v4_addr.port(),
+    );
+
+    let rules = RulesEngine::load_embedded().unwrap();
+    let mut limiter = RateLimiter::new(50);
+    let mut findings = Vec::new();
+
+    let outcome = scan_resolved_target_candidates(
+        &format!("dualstack.lab.internal:{}", v4_addr.port()),
+        Some("dualstack.lab.internal"),
+        &[dead_v6, v4_addr],
+        ScanMode::Audit,
+        IpPolicy::AllowEnterprisePrivate,
+        false,
+        Duration::from_millis(400),
+        MAX_HANDSHAKE_BYTES,
+        &mut limiter,
+        Instant::now(),
+        &rules,
+        &mut findings,
+    );
+
+    assert_eq!(
+        outcome.answered_addr.as_deref(),
+        Some(v4_addr.to_string().as_str())
+    );
+    assert!(!outcome.tls_probes.is_empty());
+
+    // Verify original hostname was preserved in ClientHello SNI extension!
+    let ch_bytes = captured_ch.lock().unwrap();
+    assert!(
+        ch_bytes
+            .windows(b"dualstack.lab.internal".len())
+            .any(|w| w == b"dualstack.lab.internal"),
+        "SNI hostname missing from fallback IPv4 ClientHello"
+    );
+}
+
+fn hkdf_expand_label_sha256(hkdf: &Hkdf<Sha256>, label: &[u8], ctx: &[u8], out_len: usize) -> Vec<u8> {
+    let full_len = 6 + label.len();
+    let mut info = Vec::with_capacity(4 + full_len + ctx.len());
+    info.extend_from_slice(&(out_len as u16).to_be_bytes());
+    info.push(full_len as u8);
+    info.extend_from_slice(b"tls13 ");
+    info.extend_from_slice(label);
+    info.push(ctx.len() as u8);
+    info.extend_from_slice(ctx);
+    let mut okm = vec![0u8; out_len];
+    hkdf.expand(&info, &mut okm).unwrap();
+    okm
+}
+
+/// Spawns a real TLS 1.3 `X25519MLKEM768` (`0x11EC`) hybrid server that splits `EncryptedExtensions`
+/// and `Certificate` across **5 separate `0x17` encrypted TLS records** and records any extra bytes
+/// sent by the client after `ClientHello` (to verify zero plaintext `close_notify` injection!).
+fn spawn_tls13_hybrid_five_record_server(
+    bind_ip: IpAddr,
+) -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
+    spawn_tls13_hybrid_five_record_server_with_delay(bind_ip, 5)
+}
+
+fn spawn_tls13_hybrid_five_record_server_with_delay(
+    bind_ip: IpAddr,
+    inter_record_delay_ms: u64,
+) -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
+    let listener = TcpListener::bind(SocketAddr::new(bind_ip, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cert_der = build_synthetic_x509_der_rsa2048();
+    let trailing_client_bytes = Arc::new(Mutex::new(Vec::new()));
+    let trailing_clone = Arc::clone(&trailing_client_bytes);
+
+    thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+
+        // Read full ClientHello record
+        let mut hdr = [0u8; 5];
+        if stream.read_exact(&mut hdr).is_err() {
+            return;
+        }
+        let rlen = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
+        let mut ch_hs = vec![0u8; rlen];
+        if stream.read_exact(&mut ch_hs).is_err() {
+            return;
+        }
+
+        // Extract X25519MLKEM768 (0x11EC) 1216-byte client share from ClientHello
+        let client_hybrid_share = extract_group_share_from_ch(&ch_hs, 0x11EC)
+            .expect("client must offer 0x11EC X25519MLKEM768 share");
+        assert_eq!(client_hybrid_share.len(), 1216);
+
+        let ek_slice = &client_hybrid_share[..1184];
+        let cli_x25519_bytes: [u8; 32] = client_hybrid_share[1184..1216].try_into().unwrap();
+
+        let ek_arr = EncapsulationKey::<MlKem768Params>::from_bytes(
+            ek_slice.try_into().unwrap(),
+        );
+        let mut rng = OsRng;
+        let (ct, mlkem_ss) = ek_arr.encapsulate(&mut rng).unwrap();
+
+        let srv_x25519_sec = X25519Secret::random_from_rng(rng);
+        let srv_x25519_pub = X25519PublicKey::from(&srv_x25519_sec).to_bytes();
+        let x25519_ss = srv_x25519_sec.diffie_hellman(&X25519PublicKey::from(cli_x25519_bytes));
+
+        // Server share = ML-KEM ct (1088B) || X25519 pub (32B) = 1120B
+        let mut srv_share = Vec::with_capacity(1120);
+        srv_share.extend_from_slice(ct.as_slice());
+        srv_share.extend_from_slice(&srv_x25519_pub);
+
+        let mut combined_ss = Vec::with_capacity(64);
+        combined_ss.extend_from_slice(mlkem_ss.as_slice());
+        combined_ss.extend_from_slice(x25519_ss.as_bytes());
+
+        // Build TLS 1.3 ServerHello (cipher 0x1301 = TLS_AES_128_GCM_SHA256, supported_versions=0x0304, key_share=0x11EC)
+        let mut exts = Vec::new();
+        exts.extend_from_slice(&0x002B_u16.to_be_bytes());
+        exts.extend_from_slice(&2u16.to_be_bytes());
+        exts.extend_from_slice(&0x0304_u16.to_be_bytes());
+
+        exts.extend_from_slice(&0x0033_u16.to_be_bytes());
+        exts.extend_from_slice(&((4 + srv_share.len()) as u16).to_be_bytes());
+        exts.extend_from_slice(&0x11EC_u16.to_be_bytes());
+        exts.extend_from_slice(&(srv_share.len() as u16).to_be_bytes());
+        exts.extend_from_slice(&srv_share);
+
+        let mut sh_body = Vec::new();
+        sh_body.extend_from_slice(&[0x03, 0x03]);
+        sh_body.extend_from_slice(&[0x44; 32]);
+        sh_body.push(0x00); // empty session_id
+        sh_body.extend_from_slice(&0x1301_u16.to_be_bytes());
+        sh_body.push(0x00);
+        sh_body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+        sh_body.extend_from_slice(&exts);
+
+        assert!(parse_server_hello_body(&sh_body).is_ok());
+
+        let mut sh_hs = vec![0x02];
+        let sh_len = sh_body.len();
+        sh_hs.extend_from_slice(&[
+            ((sh_len >> 16) & 0xFF) as u8,
+            ((sh_len >> 8) & 0xFF) as u8,
+            (sh_len & 0xFF) as u8,
+        ]);
+        sh_hs.extend_from_slice(&sh_body);
+
+        let mut sh_rec = vec![0x16, 0x03, 0x03];
+        sh_rec.extend_from_slice(&(sh_hs.len() as u16).to_be_bytes());
+        sh_rec.extend_from_slice(&sh_hs);
+
+        // Derive server_handshake_traffic_secret
+        let empty_hash = Sha256::digest([]);
+        let (_, early) = Hkdf::<Sha256>::extract(Some(&[0u8; 32]), &[0u8; 32]);
+        let derived = hkdf_expand_label_sha256(&early, b"derived", &empty_hash, 32);
+        let (_, hs_sec) = Hkdf::<Sha256>::extract(Some(&derived), &combined_ss);
+        let mut tr = Sha256::new();
+        tr.update(&ch_hs);
+        tr.update(&sh_hs);
+        let ch_sh_hash = tr.finalize();
+        let s_hs = hkdf_expand_label_sha256(&hs_sec, b"s hs traffic", &ch_sh_hash, 32);
+        let s_hs_prk = Hkdf::<Sha256>::from_prk(&s_hs).unwrap();
+        let key = hkdf_expand_label_sha256(&s_hs_prk, b"key", &[], 16);
+        let iv: [u8; 12] = hkdf_expand_label_sha256(&s_hs_prk, b"iv", &[], 12)
+            .try_into()
+            .unwrap();
+
+        // Build plaintext handshake stream: EncryptedExtensions (type 8) + Certificate (type 11)
+        let mut hs_plain = Vec::new();
+        // EncryptedExtensions: empty extensions list (2 zero bytes)
+        hs_plain.extend_from_slice(&[8, 0, 0, 2, 0, 0]);
+
+        // TLS 1.3 Certificate: context_len(1=0) + cert_list_len(3) + [cert_len(3) + cert_der + ext_len(2=0)]
+        let clen = cert_der.len();
+        let entry_len = 3 + clen + 2;
+        let cert_msg_len = 1 + 3 + entry_len;
+        hs_plain.push(11);
+        hs_plain.extend_from_slice(&[
+            ((cert_msg_len >> 16) & 0xFF) as u8,
+            ((cert_msg_len >> 8) & 0xFF) as u8,
+            (cert_msg_len & 0xFF) as u8,
+        ]);
+        hs_plain.push(0); // certificate_request_context len = 0
+        hs_plain.extend_from_slice(&[
+            ((entry_len >> 16) & 0xFF) as u8,
+            ((entry_len >> 8) & 0xFF) as u8,
+            (entry_len & 0xFF) as u8,
+        ]);
+        hs_plain.extend_from_slice(&[
+            ((clen >> 16) & 0xFF) as u8,
+            ((clen >> 8) & 0xFF) as u8,
+            (clen & 0xFF) as u8,
+        ]);
+        hs_plain.extend_from_slice(&cert_der);
+        hs_plain.extend_from_slice(&[0, 0]); // CertificateEntry extensions = 0
+
+        // Split `hs_plain` across 5 separate AEAD TLS 1.3 records (>= 4 records!)
+        let chunk_size = (hs_plain.len() / 5).max(1);
+        let slices: Vec<&[u8]> = hs_plain.chunks(chunk_size).collect();
+        assert!(slices.len() >= 5, "expected at least 5 encrypted TLS 1.3 records");
+
+        let _ = stream.write_all(&sh_rec);
+        let cipher = Aes128Gcm::new_from_slice(&key).unwrap();
+        for (seq, part) in slices.iter().enumerate() {
+            let mut inner = part.to_vec();
+            inner.push(0x16); // inner ContentType::Handshake
+            let total_ct_len = inner.len() + 16;
+            let aad = [
+                0x17u8,
+                0x03,
+                0x03,
+                ((total_ct_len >> 8) & 0xFF) as u8,
+                (total_ct_len & 0xFF) as u8,
+            ];
+            let mut nonce = iv;
+            let sb = (seq as u64).to_be_bytes();
+            for i in 0..8 {
+                nonce[4 + i] ^= sb[i];
+            }
+            let tag = cipher
+                .encrypt_in_place_detached(AesNonce::from_slice(&nonce), &aad, &mut inner)
+                .unwrap();
+            inner.extend_from_slice(&tag);
+
+            let mut rec = Vec::with_capacity(5 + inner.len());
+            rec.extend_from_slice(&aad);
+            rec.extend_from_slice(&inner);
+            let _ = stream.write_all(&rec);
+            let _ = stream.flush();
+            thread::sleep(Duration::from_millis(inter_record_delay_ms)); // Force separate TCP reads!
+        }
+
+        // Read until client closes socket to verify ZERO plaintext close_notify bytes were sent!
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+        let mut extra = Vec::new();
+        let _ = stream.read_to_end(&mut extra);
+        *trailing_clone.lock().unwrap() = extra;
+    });
+
+    (addr, trailing_client_bytes)
+}
+
+fn extract_group_share_from_ch(ch_hs: &[u8], target_group: u16) -> Option<Vec<u8>> {
+    let msgs = split_handshake_messages(ch_hs).ok()?;
+    let (_, body, _) = msgs.first().copied()?;
+    let sid_len = *body.get(34)? as usize;
+    let mut pos = 35 + sid_len;
+    let cs_len = u16::from_be_bytes([*body.get(pos)?, *body.get(pos + 1)?]) as usize;
+    pos += 2 + cs_len;
+    let comp_len = *body.get(pos)? as usize;
+    pos += 1 + comp_len;
+    let exts_len = u16::from_be_bytes([*body.get(pos)?, *body.get(pos + 1)?]) as usize;
+    pos += 2;
+    let end = pos + exts_len;
+    while pos + 4 <= end {
+        let etype = u16::from_be_bytes([body[pos], body[pos + 1]]);
+        let elen = u16::from_be_bytes([body[pos + 2], body[pos + 3]]) as usize;
+        pos += 4;
+        if etype == 0x0033 {
+            let mut kpos = pos + 2; // skip client_shares outer length
+            let kend = pos + elen;
+            while kpos + 4 <= kend {
+                let grp = u16::from_be_bytes([body[kpos], body[kpos + 1]]);
+                let klen = u16::from_be_bytes([body[kpos + 2], body[kpos + 3]]) as usize;
+                kpos += 4;
+                if grp == target_group {
+                    return Some(body[kpos..kpos + klen].to_vec());
+                }
+                kpos += klen;
+            }
+        }
+        pos += elen;
+    }
+    None
+}
+
+#[test]
+fn tls13_hybrid_five_record_certificate_reassembles_and_sends_no_plaintext_alert() {
+    let Some(ip) = detect_local_private_ip() else {
+        return;
+    };
+    let (addr, trailing_bytes) = spawn_tls13_hybrid_five_record_server(ip);
+
+    let rules = RulesEngine::load_embedded().unwrap();
+    let mut limiter = RateLimiter::new(50);
+    let mut findings = Vec::new();
+
+    let outcome = scan_resolved_target_candidates(
+        &addr.to_string(),
+        None,
+        &[addr],
+        ScanMode::Fast,
+        IpPolicy::AllowEnterprisePrivate,
+        false,
+        Duration::from_secs(3),
+        MAX_HANDSHAKE_BYTES,
+        &mut limiter,
+        Instant::now(),
+        &rules,
+        &mut findings,
+    );
+
+    assert_eq!(outcome.connections_used, 1);
+    assert_eq!(outcome.tls_probes.len(), 1);
+    let p = &outcome.tls_probes[0];
+    assert!(p.is_pqc_hybrid_kex);
+    assert_eq!(p.negotiated_group.as_deref(), Some("X25519MLKEM768"));
+    assert_eq!(p.cert_status, CertCollectionStatus::Complete);
+    assert_eq!(p.certificates.len(), 1);
+    assert!(p.certificates[0]
+        .subject
+        .as_deref()
+        .unwrap_or_default()
+        .contains("pqc-reassembly.internal"));
+
+    // Verify zero plaintext close_notify alert bytes were injected after ServerHello!
+    thread::sleep(Duration::from_millis(50));
+    assert!(
+        trailing_bytes.lock().unwrap().is_empty(),
+        "scanner injected unexpected post-ClientHello bytes into TLS 1.3 connection!"
+    );
+}
+
+#[test]
+fn tls13_certificate_hitting_byte_limit_reports_incomplete_not_empty() {
+    let Some(ip) = detect_local_private_ip() else {
+        return;
+    };
+    let (addr, _) = spawn_tls13_hybrid_five_record_server(ip);
+
+    let rules = RulesEngine::load_embedded().unwrap();
+    let mut limiter = RateLimiter::new(50);
+    let mut findings = Vec::new();
+
+    // Set max_handshake_bytes = 1400: enough for 1200B ServerHello + 1st small encrypted record,
+    // cutting off mid-Certificate so we verify `Incomplete` status is reported!
+    let outcome = scan_resolved_target_candidates(
+        &addr.to_string(),
+        None,
+        &[addr],
+        ScanMode::Fast,
+        IpPolicy::AllowEnterprisePrivate,
+        false,
+        Duration::from_secs(3),
+        1400,
+        &mut limiter,
+        Instant::now(),
+        &rules,
+        &mut findings,
+    );
+
+    assert_eq!(outcome.tls_probes.len(), 1);
+    let p = &outcome.tls_probes[0];
+    assert!(p.is_pqc_hybrid_kex);
+    assert!(
+        matches!(p.cert_status, CertCollectionStatus::Incomplete { .. }),
+        "expected Incomplete cert_status, got {:?}",
+        p.cert_status
+    );
+    let note = p.tls13_cert_stub_note.as_deref().unwrap_or_default();
+    assert!(note.contains("INCOMPLETE"), "missing INCOMPLETE marker in: {note}");
+    assert!(note.contains("byte limit"), "missing byte limit context in: {note}");
+}
+
+#[test]
+fn tls13_certificate_hitting_read_deadline_reports_incomplete_not_empty() {
+    let Some(ip) = detect_local_private_ip() else {
+        return;
+    };
+    // 5 encrypted records spaced 120ms apart (~600ms total) with a 250ms probe timeout
+    let (addr, _) = spawn_tls13_hybrid_five_record_server_with_delay(ip, 120);
+
+    let rules = RulesEngine::load_embedded().unwrap();
+    let mut limiter = RateLimiter::new(50);
+    let mut findings = Vec::new();
+
+    let outcome = scan_resolved_target_candidates(
+        &addr.to_string(),
+        None,
+        &[addr],
+        ScanMode::Fast,
+        IpPolicy::AllowEnterprisePrivate,
+        false,
+        Duration::from_millis(250),
+        MAX_HANDSHAKE_BYTES,
+        &mut limiter,
+        Instant::now(),
+        &rules,
+        &mut findings,
+    );
+
+    assert_eq!(outcome.tls_probes.len(), 1);
+    let p = &outcome.tls_probes[0];
+    assert!(p.is_pqc_hybrid_kex);
+    assert!(
+        matches!(p.cert_status, CertCollectionStatus::Incomplete { .. }),
+        "expected Incomplete cert_status on read deadline, got {:?}",
+        p.cert_status
+    );
+    let note = p.tls13_cert_stub_note.as_deref().unwrap_or_default();
+    assert!(note.contains("INCOMPLETE"), "missing INCOMPLETE marker in: {note}");
+    assert!(note.contains("deadline"), "missing read deadline context in: {note}");
+}

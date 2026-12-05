@@ -856,8 +856,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "sentinel-cli"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2-rc.1"
 dependencies = [
+ "base64",
  "clap",
  "landlock",
  "sentinel-core",
@@ -866,16 +867,18 @@ dependencies = [
  "sentinel-scanner",
  "sentinel-verified",
  "serde",
+ "serde_json",
  "toml",
 ]
 
 [[package]]
 name = "sentinel-core"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2-rc.1"
 dependencies = [
  "aes-gcm",
  "base64",
  "chacha20poly1305",
+ "chrono",
  "hkdf",
  "ml-kem",
  "rand",
@@ -890,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "sentinel-output"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2-rc.1"
 dependencies = [
  "chrono",
  "sentinel-core",
@@ -903,7 +906,7 @@ dependencies = [
 
 [[package]]
 name = "sentinel-rules"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2-rc.1"
 dependencies = [
  "sentinel-core",
  "serde",
@@ -913,22 +916,28 @@ dependencies = [
 
 [[package]]
 name = "sentinel-scanner"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2-rc.1"
 dependencies = [
+ "aes-gcm",
  "base64",
  "chrono",
+ "hkdf",
  "libc",
+ "ml-kem",
+ "rand",
  "sentinel-core",
  "sentinel-rules",
  "sentinel-verified",
  "serde",
+ "sha2",
  "thiserror 2.0.21",
+ "x25519-dalek",
  "zeroize",
 ]
 
 [[package]]
 name = "sentinel-verified"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2-rc.1"
 
 [[package]]
 name = "serde"

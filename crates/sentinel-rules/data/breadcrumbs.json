@@ -1,46 +1,59 @@
 {
   "RSA-1024-KEY-OR-CERT": {
     "severity": "CRITICAL",
-    "summary": "RSA-1024 (or weaker) public key detected. Within reach of large classical compute fleets; retire immediately.",
+    "summary": "Measured RSA/DSA public key smaller than 2048 bits. Within reach of classical compute fleets; retire immediately.",
     "steps": [
       {
         "order": 1,
         "os": "all",
-        "action": "Inspect exact key bit length and fingerprint before rotation so you only remove the weak 1024-bit entry.",
-        "command": "openssl x509 -in <CERT_PATH> -noout -text | grep -E 'Public-Key:|Issuer:|Subject:'  # Or for SSH: ssh-keygen -lf <KEY_FILE>",
-        "verification": "Confirms key length < 2048 bits and records exact SHA256 fingerprint."
+        "action": "Inspect exact key bit length and SHA-256 fingerprint before rotation so only the weak <2048-bit key is removed.",
+        "command": "ssh-keygen -lf <KEY_PATH>  # Or for X.509 cert: openssl x509 -in <CERT_PATH> -noout -text | grep -E 'Public-Key:|Subject:'",
+        "verification": "Confirms measured key length < 2048 bits and records exact fingerprint."
       },
       {
         "order": 2,
         "os": "linux/macos",
-        "action": "For TLS: generate an ECDSA P-256 key and CSR. For SSH: generate a passphrase-protected Ed25519 key.",
-        "command": "openssl ecparam -genkey -name prime256v1 -noout -out new_ecdsa.key && ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_rotated",
-        "verification": "New ECDSA or Ed25519 key file exists with 0600 permissions."
+        "action": "Generate a replacement key (Ed25519 for SSH; ECDSA P-256 CSR for TLS).",
+        "command": "ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_rotated  # Or TLS: openssl ecparam -genkey -name prime256v1 -noout -out new_ecdsa.key",
+        "verification": "Replacement key exists with 0600 permissions."
       },
       {
         "order": 3,
         "os": "windows",
-        "action": "On Windows (PowerShell / Windows OpenSSH): generate ECDSA TLS cert CSR or Ed25519 SSH key.",
+        "action": "On Windows (PowerShell / Windows OpenSSH): generate a replacement Ed25519 SSH key or ECDSA TLS certificate.",
         "command": "ssh-keygen.exe -t ed25519 -f $env:USERPROFILE\\.ssh\\id_ed25519_rotated",
         "verification": "Get-ChildItem $env:USERPROFILE\\.ssh\\id_ed25519_rotated*"
       },
       {
         "order": 4,
         "os": "all",
-        "action": "Deploy the replacement key/certificate first, verify login/TLS handshake works, then remove ONLY the verified 1024-bit key line by matching its unique comment or base64 suffix (never run a blanket sed on 'ssh-rsa AAAAB3NzaC1yc2E', which matches 2048/4096-bit keys too).",
+        "action": "Deploy the replacement key/cert first, verify connectivity, then remove ONLY the verified <2048-bit entry by exact fingerprint or host line.",
         "command": "ssh -o PubkeyAcceptedAlgorithms=ssh-ed25519 -i ~/.ssh/id_ed25519_rotated <USER>@<HOST> whoami",
         "verification": "Re-run `sentinel scan` and confirm zero CRITICAL RSA-1024 findings remain."
       }
     ]
   },
+  "UNVERIFIED-KEY-SIZE-UNKNOWN": {
+    "severity": "INFO",
+    "summary": "Key file detected, but its exact bit size could not be measured automatically (encrypted key or malformed ASN.1/PEM). Size was NOT assumed.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Inspect the key locally using openssl or ssh-keygen with its passphrase (if encrypted) to confirm bit length >= 2048 or migrate to Ed25519/ECDSA.",
+        "command": "openssl pkey -in <KEY_PATH> -text -noout | head -n 5  # Or: ssh-keygen -y -f <KEY_PATH> | ssh-keygen -lf -",
+        "verification": "Prints actual measured modulus/curve bit length."
+      }
+    ]
+  },
   "STATIC-RSA-TLS12": {
     "severity": "HIGH",
-    "summary": "Server accepts TLS 1.2 static-RSA key transport (TLS_RSA_WITH_*). Recorded traffic lacks Forward Secrecy and can be decrypted retroactively if the RSA key ever leaks or breaks.",
+    "summary": "Server accepts TLS 1.2 static-RSA key transport (TLS_RSA_WITH_*). Recorded traffic lacks Forward Secrecy and can be decrypted retroactively if the RSA key leaks or breaks.",
     "steps": [
       {
         "order": 1,
         "os": "linux/macos",
-        "action": "Disable non-ephemeral kRSA cipher suites in Nginx, Apache, HAProxy, or Envoy so only TLS 1.3 and TLS 1.2 ECDHE/DHE suites remain.",
+        "action": "Disable non-ephemeral kRSA cipher suites in Nginx, Apache, HAProxy, or Envoy so only TLS 1.3 and TLS 1.2 ECDHE/DHE AEAD suites remain.",
         "command": "# Nginx ssl_ciphers: ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;",
         "verification": "nginx -t && systemctl reload nginx"
       },
@@ -49,7 +62,7 @@
         "os": "windows",
         "action": "On Windows Server / IIS, disable TLS_RSA_WITH_* cipher suites via PowerShell TLS Cipher Suite cmdlets.",
         "command": "Get-TlsCipherSuite | Where-Object { $_.Name -like 'TLS_RSA_WITH_*' } | ForEach-Object { Disable-TlsCipherSuite -Name $_.Name }",
-        "verification": "Get-TlsCipherSuite | Where-Object { $_.Name -like 'TLS_RSA_WITH_*' }  # Expect empty output"
+        "verification": "Get-TlsCipherSuite | Where-Object { $_.Name -like 'TLS_RSA_WITH_*' }"
       },
       {
         "order": 3,
@@ -57,6 +70,26 @@
         "action": "Verify static-RSA suites are rejected using Cipher Sentinel audit mode.",
         "command": "sentinel scan --target <HOST>:<PORT> --mode audit",
         "verification": "Zero STATIC-RSA-TLS12 findings reported."
+      }
+    ]
+  },
+  "TLS-WEAK-LEGACY-CBC": {
+    "severity": "MEDIUM",
+    "summary": "Endpoint accepted a legacy CBC-mode TLS cipher suite. While ephemeral ECDHE/DHE preserves Forward Secrecy, CBC-HMAC suites are vulnerable to padding-oracle class weaknesses (Lucky13/Zombie POODLE) and should be replaced with AEAD suites.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "linux/macos",
+        "action": "Restrict TLS 1.2 cipher list to AEAD suites only (AES-GCM and ChaCha20-Poly1305), removing *-CBC-* entries.",
+        "command": "# Nginx / HAProxy ssl_ciphers: ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384;",
+        "verification": "sentinel scan --target <HOST>:<PORT> --mode extensive"
+      },
+      {
+        "order": 2,
+        "os": "windows",
+        "action": "Disable legacy CBC suites on Windows Server / IIS where modern TLS 1.2/1.3 clients are used.",
+        "command": "Get-TlsCipherSuite | Where-Object { $_.Name -like '*_CBC_*' } | Format-Table Name",
+        "verification": "Review and disable unneeded *_CBC_* cipher suites."
       }
     ]
   },
@@ -82,20 +115,66 @@
   },
   "RSA-CERT-ECDSA-MIGRATION": {
     "severity": "LOW",
-    "summary": "RSA>=2048 signing certificate in use. Not an emergency (no evidence of an RSA-2048 break), but migrating TLS certs to ECDSA P-256/P-384 removes RSA from authentication ahead of NIST IR 8547 (2030).",
+    "summary": "RSA>=2048 X.509 signing certificate in use. Not an emergency, but migrating TLS certificates to ECDSA P-256/P-384 removes RSA from authentication ahead of NIST IR 8547 (2030).",
     "steps": [
       {
         "order": 1,
         "os": "all",
-        "action": "Configure your ACME client (Certbot, cert-manager, acme.sh) to request ECDSA P-256 keys on the next scheduled renewal window (avoid rushed out-of-band rotation).",
+        "action": "Configure your ACME client (Certbot, cert-manager, acme.sh) or PKI CA profile to request ECDSA P-256 keys on the next scheduled renewal window.",
         "command": "certbot renew --key-type ecdsa --elliptic-curve secp256r1 --dry-run",
         "verification": "Dry-run renewal succeeds without errors."
       }
     ]
   },
+  "SSH-RSA-KEY-ED25519-MIGRATION": {
+    "severity": "LOW",
+    "summary": "RSA>=2048 SSH key in use. OpenSSH has defaulted to Ed25519 since v9.5; plan a routine transition from RSA SSH keys to ssh-ed25519.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "linux/macos",
+        "action": "Generate an Ed25519 SSH key pair and authorize it alongside the existing RSA key before retiring the RSA key.",
+        "command": "ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 && ssh-copy-id -i ~/.ssh/id_ed25519.pub <USER>@<HOST>",
+        "verification": "ssh -o PubkeyAcceptedAlgorithms=ssh-ed25519 <USER>@<HOST> whoami"
+      },
+      {
+        "order": 2,
+        "os": "windows",
+        "action": "Generate an Ed25519 SSH key using Windows OpenSSH.",
+        "command": "ssh-keygen.exe -t ed25519 -f $env:USERPROFILE\\.ssh\\id_ed25519",
+        "verification": "Get-ChildItem $env:USERPROFILE\\.ssh\\id_ed25519*"
+      }
+    ]
+  },
+  "LOCAL-RSA-PRIVATE-KEY-MIGRATION": {
+    "severity": "LOW",
+    "summary": "RSA>=2048 PKCS#1/PKCS#8 PEM private key on disk. Plan a routine key-pair migration to ECDSA P-256/P-384 (for TLS/PKI) or Ed25519 ahead of NIST IR 8547 (2030).",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Generate a replacement ECDSA P-256 or Ed25519 private key alongside the existing PEM key and update the consuming service configuration during a planned maintenance window.",
+        "command": "openssl ecparam -genkey -name prime256v1 -noout -out replacement_ecdsa.key  # Or Ed25519: openssl genpkey -algorithm ED25519 -out replacement_ed25519.key",
+        "verification": "openssl pkey -in replacement_ecdsa.key -check -noout"
+      }
+    ]
+  },
+  "SSH-KNOWN-HOSTS-RSA-ENTRY": {
+    "severity": "INFO",
+    "summary": "Cached RSA>=2048 server host key in SSH known_hosts. Once the remote SSH server offers ssh-ed25519, refresh the cached host key entry.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Scan the remote host specifically for an ssh-ed25519 host key before removing the old cached RSA known_hosts line.",
+        "command": "ssh-keyscan -t ed25519 <HOST>",
+        "verification": "Outputs `<HOST> ssh-ed25519 AAAAC3NzaC1lZDI1NTE5...` if the server supports Ed25519."
+      }
+    ]
+  },
   "SSH-LEGACY-RSA-OR-MISSING-MLKEM": {
     "severity": "MEDIUM",
-    "summary": "SSH server or local SSH key relies on RSA or lacks OpenSSH hybrid post-quantum KEX (mlkem768x25519-sha256).",
+    "summary": "SSH server relies on legacy ssh-rsa or lacks OpenSSH hybrid post-quantum KEX (mlkem768x25519-sha256).",
     "steps": [
       {
         "order": 1,

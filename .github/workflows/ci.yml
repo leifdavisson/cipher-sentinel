@@ -20,10 +20,26 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Verify *.sh LF line-ending preservation on Windows checkout (.gitattributes)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $shFiles = Get-ChildItem -Path scripts -Filter *.sh -Recurse
+          if ($shFiles.Count -eq 0) { throw "No .sh files found in scripts/" }
+          foreach ($f in $shFiles) {
+            $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
+            if ($bytes -contains 13) {
+              throw "CRLF (0x0D) byte detected in $($f.FullName) on Windows checkout!"
+            }
+          }
+          Write-Host "OK: Verified LF-only line endings across $($shFiles.Count) shell script(s) on Windows."
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Install Python jsonschema for strict pinned CBOM/SARIF validation (Ubuntu)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-jsonschema
       - run: cargo test --workspace
 
   license-and-dep-audit:
@@ -69,4 +85,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t cipher-sentinel:ci .
-      - run: docker run --rm --network=none --read-only --cap-drop=ALL cipher-sentinel:ci --license
+      - run: |
+          CARGO_VER=$(grep -m1 '^version = "' Cargo.toml | cut -d'"' -f2)
+          CONT_VER=$(docker run --rm --network=none --read-only --cap-drop=ALL cipher-sentinel:ci --version | tr -d '\r')
+          echo "Expected: sentinel ${CARGO_VER} | Got: ${CONT_VER}"
+          test "${CONT_VER}" = "sentinel ${CARGO_VER}"
+          docker run --rm --network=none --read-only --cap-drop=ALL cipher-sentinel:ci --license

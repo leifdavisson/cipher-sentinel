@@ -4,6 +4,7 @@
 mod sandbox;
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -13,12 +14,12 @@ use sentinel_output::json::render_report_json;
 use sentinel_output::sarif::render_sarif_json;
 use sentinel_output::terminal::render_terminal_report;
 use sentinel_rules::RulesEngine;
-use sentinel_scanner::engine::{execute_scan, ScanJobConfig};
+use sentinel_scanner::engine::{execute_scan, ScanJobConfig, ScanReport};
 use sentinel_verified::permits::ScanMode;
 use serde::Deserialize;
 
 const AGPL_NOTICE: &str = "\
-cipher-sentinel (sentinel) v0.1.0-alpha.1
+cipher-sentinel (sentinel) v0.1.0-alpha.2-rc.1
 Copyright (C) 2026 Cipher Sentinel Contributors
 License: GNU Affero General Public License v3.0 only (SPDX: AGPL-3.0-only)
 
@@ -33,6 +34,15 @@ Source of your version under AGPL-3.0-only.
 
 Complete Corresponding Source: https://github.com/leifdavisson/cipher-sentinel
 License URL: https://www.gnu.org/licenses/agpl-3.0.html";
+
+/// Documented CLI Exit Codes:
+/// - `0`: Scan completed; either `--fail-on` was not set, or zero findings met/exceeded `--fail-on` and all targets completed.
+/// - `1`: Policy threshold violation (`--fail-on` specified and >=1 finding met/exceeded threshold). Output report is ALWAYS written first.
+/// - `2`: CLI argument or configuration file error.
+/// - `3`: Operational / incomplete scan error (serialization/I/O error, or `--fail-on` specified when >=1 target failed/truncated without a prior exit-1 policy violation).
+const EXIT_POLICY_VIOLATION: u8 = 1;
+const EXIT_USAGE_ERROR: u8 = 2;
+const EXIT_OPERATIONAL_OR_INCOMPLETE: u8 = 3;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -92,6 +102,11 @@ enum Commands {
         /// Write output report to file instead of stdout
         #[arg(long, short = 'o')]
         output: Option<PathBuf>,
+
+        /// Opt-in CI policy gate: exit `1` if any finding meets/exceeds this severity (`info`, `low`, `medium`, `high`, `critical`),
+        /// or exit `3` if any target scan was incomplete/unreachable. Report output is always written before exiting.
+        #[arg(long, value_enum)]
+        fail_on: Option<FailOnSeverity>,
     },
     /// Validate embedded algorithm, compliance, and remediation breadcrumb databases
     RulesValidate,
@@ -124,6 +139,29 @@ enum CliOutputFormat {
     Sarif,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum FailOnSeverity {
+    Info = 1,
+    Low = 2,
+    Medium = 3,
+    High = 4,
+    Critical = 5,
+}
+
+impl FailOnSeverity {
+    fn from_finding_severity(s: &str) -> u8 {
+        match s.to_ascii_uppercase().as_str() {
+            "INFO" => 1,
+            "LOW" => 2,
+            "MEDIUM" => 3,
+            "HIGH" => 4,
+            "CRITICAL" => 5,
+            _ => 3,
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct TomlFileConfig {
     mode: Option<CliScanMode>,
@@ -134,6 +172,41 @@ struct TomlFileConfig {
     allow_private: Option<bool>,
     ssh: Option<bool>,
     format: Option<CliOutputFormat>,
+    fail_on: Option<FailOnSeverity>,
+}
+
+fn evaluate_exit_code(report: &ScanReport, fail_on: Option<FailOnSeverity>) -> ExitCode {
+    let Some(threshold) = fail_on else {
+        // Report-only default: completed execution returns 0 without surprising interactive users.
+        return ExitCode::SUCCESS;
+    };
+
+    let min_rank = threshold as u8;
+    let policy_violated = report
+        .findings
+        .iter()
+        .any(|f| FailOnSeverity::from_finding_severity(&f.severity) >= min_rank);
+    if policy_violated {
+        return ExitCode::from(EXIT_POLICY_VIOLATION);
+    }
+
+    let any_incomplete_target = report.target_outcomes.iter().any(|t| {
+        let no_probes_succeeded = t.tls_probes.is_empty() && t.ssh_probe.is_none();
+        let has_incomplete_cert = t.tls_probes.iter().any(|p| {
+            matches!(
+                p.cert_status,
+                sentinel_core::tls_prober::CertCollectionStatus::Incomplete { .. }
+                    | sentinel_core::tls_prober::CertCollectionStatus::StubPending { .. }
+            )
+        });
+        (t.skipped_or_error.is_some() && no_probes_succeeded) || has_incomplete_cert
+    });
+
+    if any_incomplete_target {
+        return ExitCode::from(EXIT_OPERATIONAL_OR_INCOMPLETE);
+    }
+
+    ExitCode::SUCCESS
 }
 
 fn main() -> ExitCode {
@@ -146,7 +219,7 @@ fn main() -> ExitCode {
     match cli.command {
         None => {
             eprintln!("No command specified. Run `sentinel --help` or `sentinel --license`.");
-            ExitCode::from(2)
+            ExitCode::from(EXIT_USAGE_ERROR)
         }
         Some(Commands::RulesValidate) => match RulesEngine::load_embedded() {
             Ok(engine) => {
@@ -161,7 +234,7 @@ fn main() -> ExitCode {
             }
             Err(e) => {
                 eprintln!("FAIL: {e}");
-                ExitCode::FAILURE
+                ExitCode::from(EXIT_OPERATIONAL_OR_INCOMPLETE)
             }
         },
         Some(Commands::Scan {
@@ -175,6 +248,7 @@ fn main() -> ExitCode {
             ssh,
             format,
             output,
+            fail_on,
         }) => {
             let file_cfg = if let Some(cfg_path) = config {
                 match fs::read_to_string(&cfg_path) {
@@ -182,12 +256,12 @@ fn main() -> ExitCode {
                         Ok(parsed) => parsed,
                         Err(e) => {
                             eprintln!("Error parsing config {}: {e}", cfg_path.display());
-                            return ExitCode::from(2);
+                            return ExitCode::from(EXIT_USAGE_ERROR);
                         }
                     },
                     Err(e) => {
                         eprintln!("Error reading config {}: {e}", cfg_path.display());
-                        return ExitCode::from(2);
+                        return ExitCode::from(EXIT_USAGE_ERROR);
                     }
                 }
             } else {
@@ -206,16 +280,22 @@ fn main() -> ExitCode {
             }
             if target.is_empty() && local.is_empty() {
                 eprintln!("Error: provide at least one `--target <host:port>` or `--local <path>`.");
-                return ExitCode::from(2);
+                return ExitCode::from(EXIT_USAGE_ERROR);
+            }
+            for lp in &local {
+                if !lp.exists() {
+                    eprintln!("Error: local scan path does not exist: {}", lp.display());
+                    return ExitCode::from(EXIT_OPERATIONAL_OR_INCOMPLETE);
+                }
             }
 
-            // If scanning ONLY local paths, engage OS-level network sandbox (Landlock on Linux)
             if target.is_empty() && !local.is_empty() {
                 let _sandbox_status = sandbox::apply_local_only_network_sandbox();
             }
 
             let resolved_mode = mode.or(file_cfg.mode).unwrap_or(CliScanMode::Fast);
             let resolved_fmt = format.or(file_cfg.format).unwrap_or(CliOutputFormat::Terminal);
+            let resolved_fail_on = fail_on.or(file_cfg.fail_on);
 
             let job = ScanJobConfig {
                 targets: target,
@@ -231,7 +311,7 @@ fn main() -> ExitCode {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("Scan failed: {e}");
-                    return ExitCode::FAILURE;
+                    return ExitCode::from(EXIT_OPERATIONAL_OR_INCOMPLETE);
                 }
             };
 
@@ -247,19 +327,30 @@ fn main() -> ExitCode {
                     if let Some(out_path) = output {
                         if let Err(e) = fs::write(&out_path, text) {
                             eprintln!("Failed writing output to {}: {e}", out_path.display());
-                            return ExitCode::FAILURE;
+                            return ExitCode::from(EXIT_OPERATIONAL_OR_INCOMPLETE);
                         }
                     } else {
-                        print!("{text}");
-                        if !text.ends_with('\n') {
-                            println!();
+                        let mut stdout = io::stdout().lock();
+                        if let Err(e) = stdout
+                            .write_all(text.as_bytes())
+                            .and_then(|()| {
+                                if !text.ends_with('\n') {
+                                    stdout.write_all(b"\n")
+                                } else {
+                                    Ok(())
+                                }
+                            })
+                            .and_then(|()| stdout.flush())
+                        {
+                            eprintln!("Failed writing output to stdout: {e}");
+                            return ExitCode::from(EXIT_OPERATIONAL_OR_INCOMPLETE);
                         }
                     }
-                    ExitCode::SUCCESS
+                    evaluate_exit_code(&report, resolved_fail_on)
                 }
                 Err(e) => {
                     eprintln!("Serialization error: {e}");
-                    ExitCode::FAILURE
+                    ExitCode::from(EXIT_OPERATIONAL_OR_INCOMPLETE)
                 }
             }
         }

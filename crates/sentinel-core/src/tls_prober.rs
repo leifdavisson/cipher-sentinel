@@ -17,6 +17,19 @@ use crate::tls13_decrypt::{
     try_decrypt_tls13_certificates, EphemeralClientKeys, Tls13CertOutcome,
 };
 
+/// Status of X.509 certificate chain collection during a TLS probe.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CertCollectionStatus {
+    /// Complete certificate chain extracted and parsed.
+    Complete,
+    /// Certificate message was truncated by a bounded byte or read-deadline limit before completion.
+    Incomplete { reason: String },
+    /// TLS 1.3 ServerHello succeeded, but certificate extraction hit an unimplemented extension stub.
+    StubPending { reason: String },
+    /// Server did not present a Certificate message (e.g., anonymous cipher or pre-cert alert).
+    NotPresented,
+}
+
 /// Result of a single Sans-I/O TLS handshake probe.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TlsProbeSummary {
@@ -27,6 +40,7 @@ pub struct TlsProbeSummary {
     pub negotiated_group: Option<String>,
     pub negotiated_group_code: Option<u16>,
     pub is_pqc_hybrid_kex: bool,
+    pub cert_status: CertCollectionStatus,
     pub certificates: Vec<PublicKeyInventory>,
     pub tls13_cert_stub_note: Option<String>,
 }
@@ -65,7 +79,7 @@ const DEFAULT_SIG_ALGS: &[u16] = &[
     0x0805, // rsa_pss_rsae_sha384
     0x0806, // rsa_pss_rsae_sha512
     0x0401, // rsa_pkcs1_sha256
-    0x0201, // rsa_pkcs1_sha1 (included intentionally so legacy SHA-1/RSA-1024 certs are surfaced!)
+    0x0201, // rsa_pkcs1_sha1
 ];
 
 impl PreparedTlsProbe {
@@ -166,10 +180,32 @@ impl PreparedTlsProbe {
         })
     }
 
-    /// Parses deframed server `TlsRecord`s into a `TlsProbeSummary`.
+    /// Pure Sans-I/O check indicating whether `records` already contain a complete target handshake
+    /// frame (`Alert`, TLS <= 1.2 `Certificate`/`ServerHelloDone`, or TLS 1.3 decrypted `Certificate`/stub),
+    /// replacing the v0.1.0-alpha.1 fixed 3-record cutoff.
+    pub fn is_handshake_target_complete(&self, records: &[TlsRecord]) -> bool {
+        if records.iter().any(|r| r.content_type == 0x15) {
+            return true;
+        }
+        match self.parse_server_records_with_truncation(records, None) {
+            Ok(summary) => !matches!(summary.cert_status, CertCollectionStatus::Incomplete { .. }),
+            Err(_) => false,
+        }
+    }
+
     pub fn parse_server_records(
         &self,
         records: &[TlsRecord],
+    ) -> Result<TlsProbeSummary, TlsProberError> {
+        self.parse_server_records_with_truncation(records, None)
+    }
+
+    /// Parses deframed server `TlsRecord`s into a `TlsProbeSummary`, propagating explicit
+    /// truncation context if the transport hit a byte or deadline bound before `Certificate` finished.
+    pub fn parse_server_records_with_truncation(
+        &self,
+        records: &[TlsRecord],
+        transport_truncation: Option<&str>,
     ) -> Result<TlsProbeSummary, TlsProberError> {
         let mut cleartext_hs_bytes = Vec::new();
         let mut post_sh_records = Vec::new();
@@ -178,7 +214,6 @@ impl PreparedTlsProbe {
         for rec in records {
             match rec.content_type {
                 0x15 => {
-                    // Alert record
                     if !seen_server_hello && rec.payload.len() >= 2 {
                         return Err(TlsProberError::ServerAlert(rec.payload[0], rec.payload[1]));
                     }
@@ -216,15 +251,16 @@ impl PreparedTlsProbe {
 
         let mut certificates = Vec::new();
         let mut tls13_cert_stub_note = None;
+        let cert_status: CertCollectionStatus;
 
         if sh.negotiated_version == 0x0304 {
-            // TLS 1.3 path: attempt pure-Rust HKDF + AEAD Certificate decryption, falling back cleanly to stubs!
             if sh.is_hello_retry_request {
-                // TODO(sprint-2): Send follow-up ClientHello on same socket when server requests secp256r1/secp384r1 HRR.
-                tls13_cert_stub_note = Some(format!(
+                let reason = format!(
                     "TODO(sprint-2): Server issued HelloRetryRequest for group {:?}",
                     negotiated_group
-                ));
+                );
+                tls13_cert_stub_note = Some(reason.clone());
+                cert_status = CertCollectionStatus::StubPending { reason };
             } else if let (Some(keys), Some(grp)) = (&self.ephemeral_keys, sh.key_share_group) {
                 match keys.compute_shared_secret(grp, &sh.key_share_bytes) {
                     Ok(shared_secret) => {
@@ -237,23 +273,41 @@ impl PreparedTlsProbe {
                             sh_full_hs,
                             &post_sh_records,
                         ) {
-                            Tls13CertOutcome::Decrypted(certs) => certificates = certs,
+                            Tls13CertOutcome::Decrypted(certs) => {
+                                certificates = certs;
+                                cert_status = CertCollectionStatus::Complete;
+                            }
+                            Tls13CertOutcome::EmptyChain => {
+                                cert_status = CertCollectionStatus::NotPresented;
+                            }
+                            Tls13CertOutcome::Incomplete { reason, .. } => {
+                                let full_reason = match transport_truncation {
+                                    Some(lim) => format!("{reason} ({lim})"),
+                                    None => reason,
+                                };
+                                tls13_cert_stub_note = Some(full_reason.clone());
+                                cert_status = CertCollectionStatus::Incomplete {
+                                    reason: full_reason,
+                                };
+                            }
                             Tls13CertOutcome::StubPending { reason } => {
-                                tls13_cert_stub_note = Some(reason);
+                                tls13_cert_stub_note = Some(reason.clone());
+                                cert_status = CertCollectionStatus::StubPending { reason };
                             }
                         }
                     }
                     Err(reason) => {
-                        tls13_cert_stub_note = Some(reason);
+                        tls13_cert_stub_note = Some(reason.clone());
+                        cert_status = CertCollectionStatus::StubPending { reason };
                     }
                 }
             } else {
-                tls13_cert_stub_note = Some(
-                    "TLS 1.3 negotiated without ephemeral key_share context".to_string(),
-                );
+                let reason = "TLS 1.3 negotiated without ephemeral key_share context".to_string();
+                tls13_cert_stub_note = Some(reason.clone());
+                cert_status = CertCollectionStatus::StubPending { reason };
             }
         } else {
-            // TLS <= 1.2 path: Certificate message (11) is sent in cleartext!
+            // TLS <= 1.2 path: Certificate message (11) is sent in cleartext
             if let Some((_, cert_body, _)) = hs_msgs.iter().find(|(t, _, _)| *t == 11) {
                 if let Ok(ders) = parse_certificate_message_der_list(cert_body, false) {
                     for der in &ders {
@@ -262,6 +316,24 @@ impl PreparedTlsProbe {
                         }
                     }
                 }
+                cert_status = if certificates.is_empty() {
+                    CertCollectionStatus::NotPresented
+                } else {
+                    CertCollectionStatus::Complete
+                };
+            } else if let Some(lim) = transport_truncation {
+                let reason = format!(
+                    "INCOMPLETE: TLS <= 1.2 Certificate message truncated before completion ({lim})"
+                );
+                tls13_cert_stub_note = Some(reason.clone());
+                cert_status = CertCollectionStatus::Incomplete { reason };
+            } else if hs_msgs.iter().any(|(t, _, _)| *t == 14) {
+                cert_status = CertCollectionStatus::NotPresented;
+            } else {
+                cert_status = CertCollectionStatus::Incomplete {
+                    reason: "INCOMPLETE: Server closed stream before Certificate or ServerHelloDone"
+                        .to_string(),
+                };
             }
         }
 
@@ -273,6 +345,7 @@ impl PreparedTlsProbe {
             negotiated_group,
             negotiated_group_code: sh.key_share_group,
             is_pqc_hybrid_kex,
+            cert_status,
             certificates,
             tls13_cert_stub_note,
         })

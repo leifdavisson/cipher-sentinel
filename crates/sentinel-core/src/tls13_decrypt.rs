@@ -114,6 +114,14 @@ impl EphemeralClientKeys {
 pub enum Tls13CertOutcome {
     /// Successfully decrypted TLS 1.3 `Certificate` message and parsed X.509 certificates.
     Decrypted(Vec<PublicKeyInventory>),
+    /// Valid TLS 1.3 `Certificate` message received with an empty `certificate_list`.
+    EmptyChain,
+    /// Reassembly stopped mid-handshake because the bounded byte cap or read deadline was reached
+    /// before the complete `Certificate` handshake frame arrived.
+    Incomplete {
+        decrypted_bytes: usize,
+        reason: String,
+    },
     /// Handshake negotiated TLS 1.3 (so protocol, cipher, and PQC group ARE known),
     /// while certificate extraction hit a documented Sprint 1 fallback stub.
     StubPending { reason: String },
@@ -173,6 +181,9 @@ pub fn try_decrypt_tls13_certificates(
                             if msg_type == 11 {
                                 match parse_certificate_message_der_list(body, true) {
                                     Ok(ders) => {
+                                        if ders.is_empty() {
+                                            return Tls13CertOutcome::EmptyChain;
+                                        }
                                         let mut certs = Vec::new();
                                         for der in &ders {
                                             if let Ok(info) = inspect_der_certificate(der) {
@@ -182,6 +193,9 @@ pub fn try_decrypt_tls13_certificates(
                                         if !certs.is_empty() {
                                             return Tls13CertOutcome::Decrypted(certs);
                                         }
+                                        return Tls13CertOutcome::StubPending {
+                                            reason: "TLS 1.3 Certificate DER entries failed X.509 parsing".to_string(),
+                                        };
                                     }
                                     Err(e) => {
                                         return Tls13CertOutcome::StubPending {
@@ -204,9 +218,13 @@ pub fn try_decrypt_tls13_certificates(
         }
     }
 
-    // TODO(sprint-2): Handle servers requiring additional TCP reads when Certificate spans >8 records.
-    Tls13CertOutcome::StubPending {
-        reason: "TLS 1.3 ServerHello verified; Certificate message not yet complete in initial read window".to_string(),
+    Tls13CertOutcome::Incomplete {
+        decrypted_bytes: decrypted_hs_stream.len(),
+        reason: format!(
+            "INCOMPLETE: TLS 1.3 Certificate handshake message still partial after {} decrypted handshake bytes across {} encrypted records",
+            decrypted_hs_stream.len(),
+            seq
+        ),
     }
 }
 
