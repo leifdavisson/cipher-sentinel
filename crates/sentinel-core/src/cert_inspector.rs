@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use base64::Engine;
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use x509_parser::prelude::*;
 use zeroize::Zeroizing;
@@ -15,7 +16,8 @@ pub struct PublicKeyInventory {
     pub signature_algorithm: Option<String>,
     pub subject: Option<String>,
     pub issuer: Option<String>,
-    pub not_after_rfc2822: Option<String>,
+    pub not_before_rfc3339: Option<String>,
+    pub not_after_rfc3339: Option<String>,
     pub san_dns_names: Vec<String>,
 }
 
@@ -98,13 +100,19 @@ pub fn inspect_der_certificate(der: &[u8]) -> Result<PublicKeyInventory, Inspect
         }
     }
 
+    let not_before_rfc3339 = DateTime::<Utc>::from_timestamp(cert.validity().not_before.timestamp(), 0)
+        .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true));
+    let not_after_rfc3339 = DateTime::<Utc>::from_timestamp(cert.validity().not_after.timestamp(), 0)
+        .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true));
+
     Ok(PublicKeyInventory {
         algorithm,
         key_size_bits,
         signature_algorithm,
         subject: Some(cert.subject().to_string()),
         issuer: Some(cert.issuer().to_string()),
-        not_after_rfc2822: cert.validity().not_after.to_rfc2822().ok(),
+        not_before_rfc3339,
+        not_after_rfc3339,
         san_dns_names,
     })
 }
@@ -183,7 +191,8 @@ pub fn inspect_openssh_public_key_line(line: &str) -> Result<PublicKeyInventory,
         signature_algorithm: None,
         subject: comment,
         issuer: None,
-        not_after_rfc2822: None,
+        not_before_rfc3339: None,
+        not_after_rfc3339: None,
         san_dns_names: Vec::new(),
     })
 }
@@ -212,7 +221,8 @@ pub fn inspect_private_key_header_zeroized(raw_bytes: Zeroizing<Vec<u8>>) -> Opt
             signature_algorithm: None,
             subject: Some("PEM RSA Private Key".to_string()),
             issuer: None,
-            not_after_rfc2822: None,
+            not_before_rfc3339: None,
+            not_after_rfc3339: None,
             san_dns_names: Vec::new(),
         });
     }
@@ -223,7 +233,8 @@ pub fn inspect_private_key_header_zeroized(raw_bytes: Zeroizing<Vec<u8>>) -> Opt
             signature_algorithm: None,
             subject: Some("PEM EC Private Key".to_string()),
             issuer: None,
-            not_after_rfc2822: None,
+            not_before_rfc3339: None,
+            not_after_rfc3339: None,
             san_dns_names: Vec::new(),
         });
     }
@@ -257,7 +268,8 @@ fn parse_openssh_privkey_public_section(decoded: &[u8]) -> Option<PublicKeyInven
             signature_algorithm: None,
             subject: Some("OpenSSH Private Key (public header)".to_string()),
             issuer: None,
-            not_after_rfc2822: None,
+            not_before_rfc3339: None,
+            not_after_rfc3339: None,
             san_dns_names: Vec::new(),
         }),
         "ssh-rsa" => {
@@ -268,7 +280,8 @@ fn parse_openssh_privkey_public_section(decoded: &[u8]) -> Option<PublicKeyInven
                 signature_algorithm: None,
                 subject: Some("OpenSSH Private Key (public header)".to_string()),
                 issuer: None,
-                not_after_rfc2822: None,
+                not_before_rfc3339: None,
+                not_after_rfc3339: None,
                 san_dns_names: Vec::new(),
             })
         }
@@ -278,7 +291,8 @@ fn parse_openssh_privkey_public_section(decoded: &[u8]) -> Option<PublicKeyInven
             signature_algorithm: None,
             subject: Some("OpenSSH Private Key (public header)".to_string()),
             issuer: None,
-            not_after_rfc2822: None,
+            not_before_rfc3339: None,
+            not_after_rfc3339: None,
             san_dns_names: Vec::new(),
         }),
         _ => None,

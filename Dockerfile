@@ -7,11 +7,13 @@
 
 FROM rust:alpine AS builder
 
-RUN apk add --no-cache musl-dev ca-certificates && \
+RUN apk add --no-cache musl-dev ca-certificates python3 py3-jsonschema && \
     rustup component add clippy
 
 WORKDIR /src
 COPY Cargo.toml Cargo.lock clippy.toml deny.toml LICENSE SOURCE_OFFER.md THIRD_PARTY_NOTICES.md ./
+COPY schemas ./schemas
+COPY scripts ./scripts
 COPY crates ./crates
 
 # Enforce clippy disallowed-types gate and compile static musl binary

@@ -858,6 +858,7 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 name = "sentinel-cli"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "base64",
  "clap",
  "landlock",
  "sentinel-core",
@@ -866,6 +867,7 @@ dependencies = [
  "sentinel-scanner",
  "sentinel-verified",
  "serde",
+ "serde_json",
  "toml",
 ]
 
@@ -876,6 +878,7 @@ dependencies = [
  "aes-gcm",
  "base64",
  "chacha20poly1305",
+ "chrono",
  "hkdf",
  "ml-kem",
  "rand",

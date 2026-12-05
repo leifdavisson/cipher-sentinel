@@ -117,10 +117,16 @@ fn scan_single_network_target(
     findings: &mut Vec<Finding>,
 ) -> TargetScanOutcome {
     let mut budget = TargetBudget::new(mode);
-    let normalized = if raw_target.contains(':') {
-        raw_target.to_string()
+    let (stripped_target, has_ssh_scheme) = match raw_target.strip_prefix("ssh://") {
+        Some(rest) => (rest, true),
+        None => (raw_target, false),
+    };
+    let normalized = if stripped_target.contains(':') {
+        stripped_target.to_string()
+    } else if has_ssh_scheme {
+        format!("{stripped_target}:22")
     } else {
-        format!("{raw_target}:443")
+        format!("{stripped_target}:443")
     };
 
     // Resolve DNS ONCE to prevent DNS-rebinding TOCTOU between ip_filter and connect
@@ -171,7 +177,7 @@ fn scan_single_network_target(
     };
 
     let sni_host = extract_sni_hostname(&normalized);
-    let is_ssh_port = sock_addr.port() == 22 || force_ssh;
+    let is_ssh_port = sock_addr.port() == 22 || force_ssh || has_ssh_scheme;
 
     let mut tls_probes = Vec::new();
     let mut ssh_probe = None;
