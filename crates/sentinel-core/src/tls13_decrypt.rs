@@ -114,6 +114,8 @@ impl EphemeralClientKeys {
 pub enum Tls13CertOutcome {
     /// Successfully decrypted TLS 1.3 `Certificate` message and parsed X.509 certificates.
     Decrypted(Vec<PublicKeyInventory>),
+    /// Valid TLS 1.3 `Certificate` message received with an empty `certificate_list`.
+    EmptyChain,
     /// Reassembly stopped mid-handshake because the bounded byte cap or read deadline was reached
     /// before the complete `Certificate` handshake frame arrived.
     Incomplete {
@@ -179,6 +181,9 @@ pub fn try_decrypt_tls13_certificates(
                             if msg_type == 11 {
                                 match parse_certificate_message_der_list(body, true) {
                                     Ok(ders) => {
+                                        if ders.is_empty() {
+                                            return Tls13CertOutcome::EmptyChain;
+                                        }
                                         let mut certs = Vec::new();
                                         for der in &ders {
                                             if let Ok(info) = inspect_der_certificate(der) {
@@ -188,6 +193,9 @@ pub fn try_decrypt_tls13_certificates(
                                         if !certs.is_empty() {
                                             return Tls13CertOutcome::Decrypted(certs);
                                         }
+                                        return Tls13CertOutcome::StubPending {
+                                            reason: "TLS 1.3 Certificate DER entries failed X.509 parsing".to_string(),
+                                        };
                                     }
                                     Err(e) => {
                                         return Tls13CertOutcome::StubPending {

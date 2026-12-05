@@ -85,6 +85,17 @@
       ]
     },
     {
+      "finding_id": "LOCAL-RSA-PRIVATE-KEY-MIGRATION",
+      "frameworks": [
+        {
+          "framework": "NIST IR 8547",
+          "status": "DEPRECATED_2030",
+          "deadline": "2030-12-31",
+          "citation": "NIST IR 8547 (Transition local PKCS#1/PKCS#8 RSA private keys toward ECDSA / Ed25519 / ML-DSA)"
+        }
+      ]
+    },
+    {
       "finding_id": "SSH-KNOWN-HOSTS-RSA-ENTRY",
       "frameworks": [
         {

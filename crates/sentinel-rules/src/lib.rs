@@ -287,9 +287,8 @@ impl RulesEngine {
                 let rule_id = match key.context_kind {
                     KeyContextKind::X509Certificate => "RSA-CERT-ECDSA-MIGRATION",
                     KeyContextKind::SshKnownHosts => "SSH-KNOWN-HOSTS-RSA-ENTRY",
-                    KeyContextKind::SshHostOrAuthorizedKey | KeyContextKind::PrivateKeyFile => {
-                        "SSH-RSA-KEY-ED25519-MIGRATION"
-                    }
+                    KeyContextKind::SshHostOrAuthorizedKey => "SSH-RSA-KEY-ED25519-MIGRATION",
+                    KeyContextKind::PrivateKeyFile => "LOCAL-RSA-PRIVATE-KEY-MIGRATION",
                 };
                 out.push(self.build_finding(
                     rule_id,

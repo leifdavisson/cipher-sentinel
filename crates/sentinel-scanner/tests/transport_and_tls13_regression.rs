@@ -375,6 +375,13 @@ fn hkdf_expand_label_sha256(hkdf: &Hkdf<Sha256>, label: &[u8], ctx: &[u8], out_l
 fn spawn_tls13_hybrid_five_record_server(
     bind_ip: IpAddr,
 ) -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
+    spawn_tls13_hybrid_five_record_server_with_delay(bind_ip, 5)
+}
+
+fn spawn_tls13_hybrid_five_record_server_with_delay(
+    bind_ip: IpAddr,
+    inter_record_delay_ms: u64,
+) -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
     let listener = TcpListener::bind(SocketAddr::new(bind_ip, 0)).unwrap();
     let addr = listener.local_addr().unwrap();
     let cert_der = build_synthetic_x509_der_rsa2048();
@@ -539,7 +546,7 @@ fn spawn_tls13_hybrid_five_record_server(
             rec.extend_from_slice(&inner);
             let _ = stream.write_all(&rec);
             let _ = stream.flush();
-            thread::sleep(Duration::from_millis(5)); // Force separate TCP reads!
+            thread::sleep(Duration::from_millis(inter_record_delay_ms)); // Force separate TCP reads!
         }
 
         // Read until client closes socket to verify ZERO plaintext close_notify bytes were sent!
@@ -672,4 +679,44 @@ fn tls13_certificate_hitting_byte_limit_reports_incomplete_not_empty() {
     let note = p.tls13_cert_stub_note.as_deref().unwrap_or_default();
     assert!(note.contains("INCOMPLETE"), "missing INCOMPLETE marker in: {note}");
     assert!(note.contains("byte limit"), "missing byte limit context in: {note}");
+}
+
+#[test]
+fn tls13_certificate_hitting_read_deadline_reports_incomplete_not_empty() {
+    let Some(ip) = detect_local_private_ip() else {
+        return;
+    };
+    // 5 encrypted records spaced 120ms apart (~600ms total) with a 250ms probe timeout
+    let (addr, _) = spawn_tls13_hybrid_five_record_server_with_delay(ip, 120);
+
+    let rules = RulesEngine::load_embedded().unwrap();
+    let mut limiter = RateLimiter::new(50);
+    let mut findings = Vec::new();
+
+    let outcome = scan_resolved_target_candidates(
+        &addr.to_string(),
+        None,
+        &[addr],
+        ScanMode::Fast,
+        IpPolicy::AllowEnterprisePrivate,
+        false,
+        Duration::from_millis(250),
+        MAX_HANDSHAKE_BYTES,
+        &mut limiter,
+        Instant::now(),
+        &rules,
+        &mut findings,
+    );
+
+    assert_eq!(outcome.tls_probes.len(), 1);
+    let p = &outcome.tls_probes[0];
+    assert!(p.is_pqc_hybrid_kex);
+    assert!(
+        matches!(p.cert_status, CertCollectionStatus::Incomplete { .. }),
+        "expected Incomplete cert_status on read deadline, got {:?}",
+        p.cert_status
+    );
+    let note = p.tls13_cert_stub_note.as_deref().unwrap_or_default();
+    assert!(note.contains("INCOMPLETE"), "missing INCOMPLETE marker in: {note}");
+    assert!(note.contains("deadline"), "missing read deadline context in: {note}");
 }

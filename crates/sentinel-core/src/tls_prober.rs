@@ -188,8 +188,7 @@ impl PreparedTlsProbe {
             return true;
         }
         match self.parse_server_records_with_truncation(records, None) {
-            Ok(summary) => !matches!(summary.cert_status, CertCollectionStatus::Incomplete { .. })
-                && summary.cert_status != CertCollectionStatus::NotPresented,
+            Ok(summary) => !matches!(summary.cert_status, CertCollectionStatus::Incomplete { .. }),
             Err(_) => false,
         }
     }
@@ -277,6 +276,9 @@ impl PreparedTlsProbe {
                             Tls13CertOutcome::Decrypted(certs) => {
                                 certificates = certs;
                                 cert_status = CertCollectionStatus::Complete;
+                            }
+                            Tls13CertOutcome::EmptyChain => {
+                                cert_status = CertCollectionStatus::NotPresented;
                             }
                             Tls13CertOutcome::Incomplete { reason, .. } => {
                                 let full_reason = match transport_truncation {

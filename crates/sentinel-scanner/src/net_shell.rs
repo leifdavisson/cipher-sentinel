@@ -119,7 +119,7 @@ pub fn exchange_tls_probe_bounded(
             break;
         }
         stream
-            .set_read_timeout(Some(remaining.min(Duration::from_millis(800))))
+            .set_read_timeout(Some(remaining))
             .map_err(NetShellError::PostConnectIo)?;
 
         match stream.read(&mut chunk) {
@@ -166,18 +166,20 @@ pub fn exchange_tls_probe_bounded(
                 }
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
+                if Instant::now() < deadline {
+                    continue;
+                }
                 if !records.is_empty() {
                     truncation_note = Some(format!(
-                        "read timeout after {} bytes ({} records collected)",
+                        "read deadline ({}ms) reached after {} bytes ({} records collected)",
+                        timeout.as_millis(),
                         deframer.total_ingested(),
                         records.len()
                     ));
                     break;
                 }
-                if Instant::now() >= deadline {
-                    early_probe_transport_exit(stream);
-                    return Err(NetShellError::PostConnectIo(e));
-                }
+                early_probe_transport_exit(stream);
+                return Err(NetShellError::PostConnectIo(e));
             }
             Err(e) => {
                 if !records.is_empty() {
@@ -229,7 +231,7 @@ pub fn exchange_ssh_kexinit(
             break;
         }
         stream
-            .set_read_timeout(Some(remaining.min(Duration::from_millis(800))))
+            .set_read_timeout(Some(remaining))
             .map_err(NetShellError::PostConnectIo)?;
         match stream.read(&mut buf) {
             Ok(0) => break,
@@ -246,6 +248,9 @@ pub fn exchange_ssh_kexinit(
                 }
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::TimedOut => {
+                if Instant::now() < deadline {
+                    continue;
+                }
                 if !out.is_empty() {
                     break;
                 }

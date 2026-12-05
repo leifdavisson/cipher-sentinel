@@ -196,6 +196,7 @@ fn evaluate_exit_code(report: &ScanReport, fail_on: Option<FailOnSeverity>) -> E
             matches!(
                 p.cert_status,
                 sentinel_core::tls_prober::CertCollectionStatus::Incomplete { .. }
+                    | sentinel_core::tls_prober::CertCollectionStatus::StubPending { .. }
             )
         });
         (t.skipped_or_error.is_some() && no_probes_succeeded) || has_incomplete_cert
@@ -281,6 +282,12 @@ fn main() -> ExitCode {
                 eprintln!("Error: provide at least one `--target <host:port>` or `--local <path>`.");
                 return ExitCode::from(EXIT_USAGE_ERROR);
             }
+            for lp in &local {
+                if !lp.exists() {
+                    eprintln!("Error: local scan path does not exist: {}", lp.display());
+                    return ExitCode::from(EXIT_OPERATIONAL_OR_INCOMPLETE);
+                }
+            }
 
             if target.is_empty() && !local.is_empty() {
                 let _sandbox_status = sandbox::apply_local_only_network_sandbox();
@@ -324,11 +331,20 @@ fn main() -> ExitCode {
                         }
                     } else {
                         let mut stdout = io::stdout().lock();
-                        let _ = stdout.write_all(text.as_bytes());
-                        if !text.ends_with('\n') {
-                            let _ = stdout.write_all(b"\n");
+                        if let Err(e) = stdout
+                            .write_all(text.as_bytes())
+                            .and_then(|()| {
+                                if !text.ends_with('\n') {
+                                    stdout.write_all(b"\n")
+                                } else {
+                                    Ok(())
+                                }
+                            })
+                            .and_then(|()| stdout.flush())
+                        {
+                            eprintln!("Failed writing output to stdout: {e}");
+                            return ExitCode::from(EXIT_OPERATIONAL_OR_INCOMPLETE);
                         }
-                        let _ = stdout.flush();
                     }
                     evaluate_exit_code(&report, resolved_fail_on)
                 }

@@ -354,18 +354,9 @@ pub fn inspect_private_key_header_zeroized(
                 "PEM EC private key is encrypted; curve size cannot be measured without passphrase",
             ));
         }
-        return Some(PublicKeyInventory {
-            algorithm: "ECDSA".to_string(),
-            key_size_bits: None,
-            context_kind: KeyContextKind::PrivateKeyFile,
-            sha256_fingerprint: None,
-            parse_note: Some("SEC1 EC private key detected; curve OID inspection pending".to_string()),
-            signature_algorithm: None,
-            subject: Some("PEM SEC1 EC Private Key".to_string()),
-            issuer: None,
-            not_before_rfc3339: None,
-            not_after_rfc3339: None,
-            san_dns_names: Vec::new(),
+        return Some(match decode_pem_body_zeroized(text, "BEGIN EC PRIVATE KEY", "END EC PRIVATE KEY") {
+            Ok(der) => parse_sec1_ec_private_key(&der),
+            Err(reason) => unknown_private_key("ECDSA", &reason),
         });
     }
 
@@ -502,7 +493,7 @@ fn parse_pkcs8_unencrypted_private_key(der: &[u8]) -> PublicKeyInventory {
         }
 
         // rsaEncryption OID: 1.2.840.113549.1.1.1 -> 2A 86 48 86 F7 0D 01 01 01
-        if oid_bytes == [0x2A, 0x86, 0x48, 0x86, F7_BYTE, 0x0D, 0x01, 0x01, 0x01] {
+        if oid_bytes == OID_RSA_ENCRYPTION {
             let bits = parse_pkcs1_rsa_modulus_bits(pk_octet)?;
             return Ok(PublicKeyInventory {
                 algorithm: "RSA".to_string(),
@@ -573,7 +564,85 @@ fn parse_pkcs8_unencrypted_private_key(der: &[u8]) -> PublicKeyInventory {
     })
 }
 
-const F7_BYTE: u8 = 0xF7;
+const OID_RSA_ENCRYPTION: [u8; 9] = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01];
+
+/// Parses RFC 5915 SEC1 `ECPrivateKey ::= SEQUENCE { version INTEGER, privateKey OCTET STRING, [0] EXPLICIT OID OPTIONAL, ... }`.
+fn parse_sec1_ec_private_key(der: &[u8]) -> PublicKeyInventory {
+    let parsed = (|| -> Result<PublicKeyInventory, &'static str> {
+        let (seq_tag, seq_body, _) = read_der_tlv(der)?;
+        if seq_tag != 0x30 {
+            return Err("expected SEC1 outer SEQUENCE");
+        }
+        let (ver_tag, _, rest) = read_der_tlv(seq_body)?;
+        if ver_tag != 0x02 {
+            return Err("expected SEC1 version INTEGER");
+        }
+        let (pk_tag, pk_octets, mut rest2) = read_der_tlv(rest)?;
+        if pk_tag != 0x04 {
+            return Err("expected SEC1 privateKey OCTET STRING");
+        }
+        while !rest2.is_empty() {
+            let (tag, val, next) = read_der_tlv(rest2)?;
+            if tag == 0xA0 {
+                let (oid_tag, curve_oid, _) = read_der_tlv(val)?;
+                if oid_tag == 0x06 {
+                    let (name, bits) = match curve_oid {
+                        [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07] => ("ECDSA-P256", Some(256)),
+                        [0x2B, 0x81, 0x04, 0x00, 0x22] => ("ECDSA-P384", Some(384)),
+                        [0x2B, 0x81, 0x04, 0x00, 0x23] => ("ECDSA-P521", Some(521)),
+                        _ => ("ECDSA", None),
+                    };
+                    return Ok(PublicKeyInventory {
+                        algorithm: name.to_string(),
+                        key_size_bits: bits,
+                        context_kind: KeyContextKind::PrivateKeyFile,
+                        sha256_fingerprint: None,
+                        parse_note: if bits.is_none() {
+                            Some("Unrecognized EC curve OID in SEC1 header".to_string())
+                        } else {
+                            None
+                        },
+                        signature_algorithm: None,
+                        subject: Some("PEM SEC1 EC Private Key".to_string()),
+                        issuer: None,
+                        not_before_rfc3339: None,
+                        not_after_rfc3339: None,
+                        san_dns_names: Vec::new(),
+                    });
+                }
+            }
+            rest2 = next;
+        }
+        // Fallback to private scalar octet length (32B=P-256, 48B=P-384, 66B=P-521) when [0] parameters omitted
+        let (name, bits) = match pk_octets.len() {
+            32 => ("ECDSA-P256", Some(256)),
+            48 => ("ECDSA-P384", Some(384)),
+            65 | 66 => ("ECDSA-P521", Some(521)),
+            _ => ("ECDSA", None),
+        };
+        Ok(PublicKeyInventory {
+            algorithm: name.to_string(),
+            key_size_bits: bits,
+            context_kind: KeyContextKind::PrivateKeyFile,
+            sha256_fingerprint: None,
+            parse_note: if bits.is_none() {
+                Some("SEC1 EC private key omits namedCurve OID and has non-standard scalar length".to_string())
+            } else {
+                None
+            },
+            signature_algorithm: None,
+            subject: Some("PEM SEC1 EC Private Key".to_string()),
+            issuer: None,
+            not_before_rfc3339: None,
+            not_after_rfc3339: None,
+            san_dns_names: Vec::new(),
+        })
+    })();
+
+    parsed.unwrap_or_else(|e| {
+        unknown_private_key("ECDSA", &format!("SEC1 EC ASN.1 header parse failed: {e}"))
+    })
+}
 
 fn parse_openssh_privkey_public_section(decoded: &[u8]) -> Option<PublicKeyInventory> {
     const MAGIC: &[u8] = b"openssh-key-v1\0";
@@ -619,7 +688,7 @@ fn parse_openssh_privkey_public_section(decoded: &[u8]) -> Option<PublicKeyInven
     Some(PublicKeyInventory {
         algorithm: alg,
         key_size_bits: bits,
-        context_kind: KeyContextKind::PrivateKeyFile,
+        context_kind: KeyContextKind::SshHostOrAuthorizedKey,
         sha256_fingerprint: Some(fp),
         parse_note: note,
         signature_algorithm: None,

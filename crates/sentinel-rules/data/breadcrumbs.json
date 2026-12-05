@@ -128,7 +128,7 @@
   },
   "SSH-RSA-KEY-ED25519-MIGRATION": {
     "severity": "LOW",
-    "summary": "RSA>=2048 SSH or local key in use. OpenSSH has defaulted to Ed25519 since v9.5; plan a routine transition from RSA SSH keys to ssh-ed25519.",
+    "summary": "RSA>=2048 SSH key in use. OpenSSH has defaulted to Ed25519 since v9.5; plan a routine transition from RSA SSH keys to ssh-ed25519.",
     "steps": [
       {
         "order": 1,
@@ -143,6 +143,19 @@
         "action": "Generate an Ed25519 SSH key using Windows OpenSSH.",
         "command": "ssh-keygen.exe -t ed25519 -f $env:USERPROFILE\\.ssh\\id_ed25519",
         "verification": "Get-ChildItem $env:USERPROFILE\\.ssh\\id_ed25519*"
+      }
+    ]
+  },
+  "LOCAL-RSA-PRIVATE-KEY-MIGRATION": {
+    "severity": "LOW",
+    "summary": "RSA>=2048 PKCS#1/PKCS#8 PEM private key on disk. Plan a routine key-pair migration to ECDSA P-256/P-384 (for TLS/PKI) or Ed25519 ahead of NIST IR 8547 (2030).",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Generate a replacement ECDSA P-256 or Ed25519 private key alongside the existing PEM key and update the consuming service configuration during a planned maintenance window.",
+        "command": "openssl ecparam -genkey -name prime256v1 -noout -out replacement_ecdsa.key  # Or Ed25519: openssl genpkey -algorithm ED25519 -out replacement_ed25519.key",
+        "verification": "openssl pkey -in replacement_ecdsa.key -check -noout"
       }
     ]
   },

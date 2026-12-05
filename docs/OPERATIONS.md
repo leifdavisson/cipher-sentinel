@@ -5,7 +5,7 @@
 | Mode | Max Connections / Target | What It Checks | Recommended Use |
 |------|--------------------------|----------------|-----------------|
 | `fast` | `1` | Sends one dual TLS 1.3/1.2 `ClientHello` (`X25519MLKEM768` + `X25519`), inspects `ServerHello` cipher/PQC KEX, and extracts X.509 cert chain (decrypting TLS 1.3 `Certificate` or reading cleartext TLS ≤ 1.2 cert). | Production sweeps across sensitive load balancers and appliances. |
-| `audit` | `3` | Everything in `fast` + dedicated TLS 1.2 `TLS_RSA_WITH_*` static-RSA acceptance probe + unauthenticated SSH `KEXINIT` probe (on port 22 or `--ssh`). | Routine compliance & post-quantum readiness baselines. |
+| `audit` | `3` | Everything in `fast` + dedicated TLS 1.2 `TLS_RSA_WITH_*` static-RSA acceptance probe + unauthenticated [OpenSSH](https://www.openssh.com/) `KEXINIT` probe (on port 22, `--ssh`, or `ssh://host[:port]` targets). | Routine compliance & post-quantum readiness baselines. |
 | `extensive` | `<= 12` | Everything in `audit` + per-category weak cipher sweeps (`SSLv3`, `TLS 1.0`, `TLS 1.1`, `NULL`, `EXPORT`, `RC4`, `3DES`, `DHE`, `CBC`, `STATIC_RSA`). | Deep decommissioning audits to verify legacy ciphers are disabled. |
 
 ---
