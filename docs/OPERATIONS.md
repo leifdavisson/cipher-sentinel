@@ -8,6 +8,17 @@
 | `audit` | `3` | Everything in `fast` + dedicated TLS 1.2 `TLS_RSA_WITH_*` static-RSA acceptance probe + unauthenticated SSH `KEXINIT` probe (on port 22 or `--ssh`). | Routine compliance & post-quantum readiness baselines. |
 | `extensive` | `<= 12` | Everything in `audit` + per-category weak cipher sweeps (`SSLv3`, `TLS 1.0`, `TLS 1.1`, `NULL`, `EXPORT`, `RC4`, `3DES`, `DHE`, `CBC`, `STATIC_RSA`). | Deep decommissioning audits to verify legacy ciphers are disabled. |
 
+## CLI Exit Codes & Opt-In CI Gating (`--fail-on`)
+
+By default (when `--fail-on` is omitted), `sentinel scan` operates in **report-only mode** and exits `0` whenever output is successfully written. Pass `--fail-on <info|low|medium|high|critical>` to enforce CI/CD policy gates:
+
+| Exit Code | Meaning | Output Written? |
+|:---------:|---------|:---------------:|
+| `0` | Scan completed; `--fail-on` omitted OR zero findings `>=` threshold and all targets completed. | Yes |
+| `1` | Policy threshold violation (`>= 1` finding met or exceeded `--fail-on` severity). | **Yes** (flushed before exit) |
+| `2` | CLI argument or TOML configuration file error. | No |
+| `3` | Operational / incomplete scan error (I/O error, or `--fail-on` active when `>= 1` target failed/blocked/truncated without a prior exit-`1` finding). | **Yes** (unless write itself failed) |
+
 ## Authoritative Monitoring Sources
 Avoid emergency key rotations driven by unverified social media rumors. Cross-check cryptographic advisories against primary bodies:
 - **[Cryptography Incident Review Group (CIRG)](https://cirg.org/)**
