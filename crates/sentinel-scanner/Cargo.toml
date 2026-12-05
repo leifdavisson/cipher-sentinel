@@ -26,3 +26,9 @@ libc = "0.2"
 
 [dev-dependencies]
 base64.workspace = true
+ml-kem.workspace = true
+x25519-dalek.workspace = true
+hkdf.workspace = true
+sha2.workspace = true
+aes-gcm.workspace = true
+rand.workspace = true

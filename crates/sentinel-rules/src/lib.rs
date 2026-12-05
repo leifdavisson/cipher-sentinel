@@ -476,6 +476,7 @@ mod tests {
             negotiated_group: Some("X25519MLKEM768".to_string()),
             negotiated_group_code: Some(0x11EC),
             is_pqc_hybrid_kex: true,
+            cert_status: sentinel_core::tls_prober::CertCollectionStatus::Complete,
             certificates: vec![leaf_cert.clone(), interm_cert.clone()],
             tls13_cert_stub_note: None,
         };
@@ -487,6 +488,7 @@ mod tests {
             negotiated_group: None,
             negotiated_group_code: None,
             is_pqc_hybrid_kex: false,
+            cert_status: sentinel_core::tls_prober::CertCollectionStatus::Complete,
             certificates: vec![leaf_cert, interm_cert],
             tls13_cert_stub_note: None,
         };

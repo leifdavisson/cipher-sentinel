@@ -22,11 +22,15 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
     if !report.target_outcomes.is_empty() {
         let _ = writeln!(out, "--- Network Targets ---");
         for t in &report.target_outcomes {
+            let addr_note = match (&t.answered_addr, &t.resolved_ip) {
+                (Some(ans), _) => format!("Answered: {ans}"),
+                (None, Some(res)) => format!("Answered: none, Resolved: {res}"),
+                (None, None) => "Answered: none (unresolved)".to_string(),
+            };
             let _ = writeln!(
                 out,
-                "* Target: {} (IP: {}) | Connections Used: {}/{}",
+                "* Target: {} ({addr_note}) | Connections Used: {}/{}",
                 t.target,
-                t.resolved_ip.as_deref().unwrap_or("unresolved"),
                 t.connections_used,
                 t.max_connection_budget
             );

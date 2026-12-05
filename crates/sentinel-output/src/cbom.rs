@@ -548,6 +548,7 @@ mod tests {
             target_outcomes: vec![TargetScanOutcome {
                 target: "10.0.0.5:22".to_string(),
                 resolved_ip: Some("10.0.0.5".to_string()),
+                answered_addr: Some("10.0.0.5:22".to_string()),
                 connections_used: 1,
                 max_connection_budget: 3,
                 tls_probes: Vec::new(),
