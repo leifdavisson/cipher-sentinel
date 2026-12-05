@@ -108,14 +108,17 @@ pub fn exchange_tls_probe_bounded(
     let mut truncation_note = None;
     let mut chunk = [0u8; 4096];
 
-    while Instant::now() < deadline {
+    loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            truncation_note = Some(format!(
-                "read deadline ({}ms) reached after {} bytes",
-                timeout.as_millis(),
-                deframer.total_ingested()
-            ));
+            if !records.is_empty() {
+                truncation_note = Some(format!(
+                    "read deadline ({}ms) reached after {} bytes ({} records collected)",
+                    timeout.as_millis(),
+                    deframer.total_ingested(),
+                    records.len()
+                ));
+            }
             break;
         }
         stream
