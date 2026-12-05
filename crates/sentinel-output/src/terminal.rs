@@ -1,0 +1,130 @@
+// Copyright (C) 2026 Cipher Sentinel Contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+use std::fmt::Write;
+
+use sentinel_scanner::engine::ScanReport;
+
+pub fn render_terminal_report(report: &ScanReport) -> String {
+    let mut out = String::with_capacity(4096);
+    let _ = writeln!(
+        out,
+        "=== Cipher Sentinel Inventory & Post-Quantum Readiness Report ==="
+    );
+    let _ = writeln!(
+        out,
+        "Scanned At : {} | Mode: {}",
+        report.scanned_at.to_rfc3339(),
+        report.mode
+    );
+    let _ = writeln!(out);
+
+    if !report.target_outcomes.is_empty() {
+        let _ = writeln!(out, "--- Network Targets ---");
+        for t in &report.target_outcomes {
+            let _ = writeln!(
+                out,
+                "* Target: {} (IP: {}) | Connections Used: {}/{}",
+                t.target,
+                t.resolved_ip.as_deref().unwrap_or("unresolved"),
+                t.connections_used,
+                t.max_connection_budget
+            );
+            if let Some(err) = &t.skipped_or_error {
+                let _ = writeln!(out, "  Status: {err}");
+            }
+            for p in &t.tls_probes {
+                let _ = writeln!(
+                    out,
+                    "  [TLS] {} -> {} | Cipher: {} ({:?}) | Group: {} | PQC Hybrid: {}",
+                    p.probe_label,
+                    p.negotiated_version,
+                    p.cipher.iana_name,
+                    p.cipher.posture,
+                    p.negotiated_group.as_deref().unwrap_or("n/a"),
+                    if p.is_pqc_hybrid_kex { "YES" } else { "NO" }
+                );
+                for c in &p.certificates {
+                    let _ = writeln!(
+                        out,
+                        "        Cert: {}-{} | Sig: {} | Subject: {}",
+                        c.algorithm,
+                        c.key_size_bits,
+                        c.signature_algorithm.as_deref().unwrap_or("unknown"),
+                        c.subject.as_deref().unwrap_or("n/a")
+                    );
+                }
+                if let Some(stub) = &p.tls13_cert_stub_note {
+                    let _ = writeln!(out, "        Info: {stub}");
+                }
+            }
+            if let Some(ssh) = &t.ssh_probe {
+                let _ = writeln!(
+                    out,
+                    "  [SSH] Banner: {} | mlkem768x25519: {} | ssh-ed25519: {} | legacy ssh-rsa: {}",
+                    ssh.server_banner,
+                    ssh.supports_mlkem768x25519,
+                    ssh.supports_ed25519_hostkey,
+                    ssh.offers_legacy_ssh_rsa
+                );
+            }
+        }
+        let _ = writeln!(out);
+    }
+
+    if !report.local_discoveries.is_empty() {
+        let _ = writeln!(
+            out,
+            "--- Local Cryptographic Assets ({}) ---",
+            report.local_discoveries.len()
+        );
+        for d in &report.local_discoveries {
+            let _ = writeln!(
+                out,
+                "* [{}] {} -> {}-{} ({})",
+                d.asset_kind,
+                d.path,
+                d.key_info.algorithm,
+                d.key_info.key_size_bits,
+                d.key_info.subject.as_deref().unwrap_or("no label")
+            );
+        }
+        let _ = writeln!(out);
+    }
+
+    let _ = writeln!(out, "--- Findings & Remediation Breadcrumbs ({}) ---", report.findings.len());
+    if report.findings.is_empty() {
+        let _ = writeln!(out, "No cryptographic policy findings detected.");
+    } else {
+        for (i, f) in report.findings.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "{}. [{}] {} @ {} (Asset: {})",
+                i + 1,
+                f.severity,
+                f.finding_id,
+                f.location,
+                f.asset_name
+            );
+            let _ = writeln!(out, "   Summary: {}", f.summary);
+            for c in &f.compliance {
+                let _ = writeln!(
+                    out,
+                    "   Compliance: {} -> {} (Deadline: {}, {})",
+                    c.framework, c.status, c.deadline, c.citation
+                );
+            }
+            for step in &f.breadcrumbs {
+                let _ = writeln!(
+                    out,
+                    "   Step {} [{}]: {}",
+                    step.order, step.os, step.action
+                );
+                let _ = writeln!(out, "     $ {}", step.command);
+            }
+            let _ = writeln!(out);
+        }
+    }
+
+    out
+}

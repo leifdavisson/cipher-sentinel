@@ -1,0 +1,30 @@
+# Copyright (C) 2026 Cipher Sentinel Contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+services:
+  sentinel-network:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: cipher-sentinel:latest
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command: ["scan", "--target", "example.com:443", "--mode", "fast", "--format", "cbom"]
+
+  sentinel-local:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: cipher-sentinel:latest
+    network_mode: "none"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - ./examples:/scan:ro
+    command: ["scan", "--local", "/scan", "--format", "terminal"]

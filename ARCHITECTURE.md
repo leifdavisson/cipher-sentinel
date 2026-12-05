@@ -1,0 +1,10 @@
+# Architecture Overview (`ARCHITECTURE.md`)
+
+`cipher-sentinel` enforces a strict **Sans-I/O Verified Core + Capability-Gated Imperative Shell** architecture across six Rust crates:
+
+1. **`sentinel-verified` (`#![no_std]` + `alloc`):** Pure verification target for [Kani](https://github.com/model-checking/kani). Defines unforgeable linear capability types (`SafeSocketAddr`, `ConnectionPermit`, `ProbeSlot`, `TargetBudget`), SSRF-hardened `ip_filter`, sliding-window `rate_limiter`, and RFC 8446 / RFC 4253 Sans-I/O wire framers (`tls_wire`, `ssh_wire`).
+2. **`sentinel-core`:** Pure-Rust TLS 1.3 handshake key derivation (`ml-kem`, `x25519-dalek`, `hkdf`, `aes-gcm`, `chacha20poly1305`) with Sprint 1 resilience fallback stubs, TLS ≤ 1.2 cleartext certificate inspection ([`x509-parser`](https://github.com/rusticata/x509-parser)), weak cipher group definitions (`cipher_catalog`), and SSH `KEXINIT` / hostkey analysis.
+3. **`sentinel-rules`:** Embedded & customizable cryptographic policy engine (`algorithms.json`, `compliance.json`, `breadcrumbs.json`) separating [NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/ipd) (Quantum Security Level 3: `ML-KEM-768`, `ML-DSA-65`) from [NSA CNSA 2.0](https://www.nsa.gov/Cybersecurity/Post-Quantum-Cybersecurity-Resources/) (Level 5: `ML-KEM-1024`, `ML-DSA-87`).
+4. **`sentinel-scanner`:** Imperative shell containing `net_shell` (the *only* module allowed `std::net::TcpStream` by `clippy.toml`), `engine` (`fast`, `audit`, `extensive` orchestration), and cross-platform read-only `local_fs` (`O_NOFOLLOW` / Windows reparse guards + `zeroize`).
+5. **`sentinel-output`:** Schema-compliant `camelCase` [OWASP CycloneDX 1.6 CBOM](https://cyclonedx.org/docs/1.6/json/), [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html), JSON, and cross-platform terminal formatters.
+6. **`sentinel-cli`:** Standalone cross-platform binary with Linux [Landlock](https://landlock.io/) `--local` sandboxing and `--license` AGPL-3.0-only notice output.

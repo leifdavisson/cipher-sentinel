@@ -1,0 +1,12 @@
+# Copyright (C) 2026 Cipher Sentinel Contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Enforces Invariant S5 (No Exfiltration) & S1/S2 (Capability-gated TCP) at compile time:
+# Direct network sockets and subprocess execution are forbidden outside sentinel_scanner::net_shell.
+
+disallowed-types = [
+    { path = "std::net::TcpStream", reason = "All TCP connections MUST go through sentinel_scanner::net_shell consuming (SafeSocketAddr, ConnectionPermit, ProbeSlot)" },
+    { path = "std::net::TcpListener", reason = "Scanner must never bind network listeners in production code" },
+    { path = "std::net::UdpSocket", reason = "Scanner must never open raw UDP sockets" },
+    { path = "std::process::Command", reason = "Scanner must never spawn subprocesses" },
+]

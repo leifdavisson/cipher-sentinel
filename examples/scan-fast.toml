@@ -1,0 +1,6 @@
+mode = "fast"
+targets = ["pq.cloudflareresearch.com:443", "example.com:443"]
+max_rps = 10
+timeout_ms = 3000
+allow_private = false
+format = "terminal"

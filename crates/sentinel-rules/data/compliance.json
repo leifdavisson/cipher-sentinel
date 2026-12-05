@@ -1,0 +1,77 @@
+{
+  "mappings": [
+    {
+      "finding_id": "RSA-1024-KEY-OR-CERT",
+      "frameworks": [
+        {
+          "framework": "NIST SP 800-131A Rev. 3",
+          "status": "DISALLOWED",
+          "deadline": "2013-12-31",
+          "citation": "SP 800-131A §3 / Table 1 (RSA < 2048 bits disallowed)"
+        },
+        {
+          "framework": "CA/Browser Forum Baseline Requirements",
+          "status": "PROHIBITED",
+          "deadline": "2014-01-01",
+          "citation": "BR §6.1.5"
+        }
+      ]
+    },
+    {
+      "finding_id": "STATIC-RSA-TLS12",
+      "frameworks": [
+        {
+          "framework": "NIST SP 800-52 Rev. 2",
+          "status": "DISALLOWED",
+          "deadline": "2024-01-01",
+          "citation": "SP 800-52r2 §3.3.1 (Ephemeral key exchange mandatory; static RSA prohibited)"
+        },
+        {
+          "framework": "EU NIS2 Directive",
+          "status": "NON-COMPLIANT",
+          "deadline": "2024-10-17",
+          "citation": "Article 21(2)(h) state-of-the-art cryptography & forward secrecy"
+        }
+      ]
+    },
+    {
+      "finding_id": "MISSING-PQC-HYBRID-KEX-TLS",
+      "frameworks": [
+        {
+          "framework": "NIST IR 8547",
+          "status": "MIGRATION_REQUIRED",
+          "deadline": "2030-12-31",
+          "citation": "NIST IR 8547 (Quantum-vulnerable KEX deprecated after 2030, disallowed 2035)"
+        },
+        {
+          "framework": "NSA CNSA 2.0 (Networking)",
+          "status": "TRANSITION_ACTIVE",
+          "deadline": "2030-12-31",
+          "citation": "CNSA 2.0 (TLS/IPsec PQC support expected 2026+, exclusive by 2030; NSS requires ML-KEM-1024)"
+        }
+      ]
+    },
+    {
+      "finding_id": "RSA-CERT-ECDSA-MIGRATION",
+      "frameworks": [
+        {
+          "framework": "NIST IR 8547",
+          "status": "DEPRECATED_2030",
+          "deadline": "2030-12-31",
+          "citation": "NIST IR 8547 (Move RSA signing certs to ECDSA now as interim step toward FIPS 204 ML-DSA)"
+        }
+      ]
+    },
+    {
+      "finding_id": "SSH-LEGACY-RSA-OR-MISSING-MLKEM",
+      "frameworks": [
+        {
+          "framework": "NIST IR 8547 / OpenSSH 10.0 Baseline",
+          "status": "MIGRATION_RECOMMENDED",
+          "deadline": "2030-12-31",
+          "citation": "Enable mlkem768x25519-sha256 KEX and migrate RSA SSH keys to ssh-ed25519"
+        }
+      ]
+    }
+  ]
+}

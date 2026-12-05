@@ -1,0 +1,62 @@
+# Copyright (C) 2026 Cipher Sentinel Contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/sentinel-verified",
+    "crates/sentinel-core",
+    "crates/sentinel-rules",
+    "crates/sentinel-scanner",
+    "crates/sentinel-output",
+    "crates/sentinel-cli",
+]
+
+[workspace.package]
+version = "0.1.0-alpha.1"
+edition = "2021"
+license = "AGPL-3.0-only"
+repository = "https://github.com/leifdavisson/cipher-sentinel"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
+[workspace.lints.clippy]
+disallowed_types = "deny"
+disallowed_methods = "deny"
+
+[workspace.dependencies]
+sentinel-verified = { version = "0.1.0-alpha.1", path = "crates/sentinel-verified" }
+sentinel-core = { version = "0.1.0-alpha.1", path = "crates/sentinel-core" }
+sentinel-rules = { version = "0.1.0-alpha.1", path = "crates/sentinel-rules" }
+sentinel-scanner = { version = "0.1.0-alpha.1", path = "crates/sentinel-scanner" }
+sentinel-output = { version = "0.1.0-alpha.1", path = "crates/sentinel-output" }
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+uuid = { version = "1.11", features = ["v4"] }
+zeroize = { version = "1.8", features = ["derive"] }
+base64 = "0.22"
+rand = "0.8"
+
+# Pure-Rust cryptographic primitives (Apache-2.0 OR MIT / BSD-3-Clause — 100% AGPL-3.0-only compatible, zero C FFI)
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+ml-kem = "0.2"
+sha2 = "0.10"
+hkdf = "0.12"
+aes-gcm = "0.10"
+chacha20poly1305 = "0.10"
+x509-parser = "0.16"
+
+# CLI & Config
+clap = { version = "4.5", features = ["derive"] }
+toml = "0.8"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

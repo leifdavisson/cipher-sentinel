@@ -1,0 +1,6 @@
+mode = "extensive"
+targets = ["10.0.0.10:443"]
+max_rps = 5
+timeout_ms = 2500
+allow_private = true
+format = "sarif"

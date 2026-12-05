@@ -1,0 +1,369 @@
+// Copyright (C) 2026 Cipher Sentinel Contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Pure-Rust TLS 1.3 `server_handshake_traffic_secret` derivation and `Certificate` record
+//! decryption (`X25519` + `X25519MLKEM768` per RFC 8446 §7.1 & RFC 10024).
+//!
+//! SPRINT 1 RESILIENCE DESIGN:
+//! If a target negotiates an unimplemented TLS 1.3 extension (e.g., `HelloRetryRequest`,
+//! RFC 8879 `compress_certificate` `0x001B`, or CCM cipher suites), `Tls13HandshakeDecryptor`
+//! never fails the probe: it returns `Tls13CertOutcome::StubPending` with the exact diagnostic
+//! reason while preserving all cleartext `ServerHello` PQC group and cipher findings.
+
+use aes_gcm::aead::{AeadInPlace, KeyInit};
+use aes_gcm::{Aes128Gcm, Aes256Gcm, Nonce as AesNonce, Tag};
+use chacha20poly1305::{ChaCha20Poly1305, Nonce as ChaChaNonce};
+use hkdf::Hkdf;
+use ml_kem::kem::{Decapsulate, DecapsulationKey};
+use ml_kem::{EncodedSizeUser, KemCore, MlKem768, MlKem768Params};
+use rand::rngs::OsRng;
+use sentinel_verified::tls_wire::{
+    parse_certificate_message_der_list, split_handshake_messages, TlsRecord, GROUP_X25519,
+    GROUP_X25519_MLKEM768,
+};
+use sha2::{Digest, Sha256, Sha384};
+use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519Secret};
+use zeroize::Zeroizing;
+
+use crate::cert_inspector::{inspect_der_certificate, PublicKeyInventory};
+
+/// Ephemeral client key material retained solely for the lifetime of a single TLS 1.3 probe.
+pub struct EphemeralClientKeys {
+    x25519_secret: X25519Secret,
+    pub x25519_public: [u8; 32],
+    mlkem768_dk: DecapsulationKey<MlKem768Params>,
+    /// RFC 10024 `X25519MLKEM768` client share: `ML-KEM-768 ek (1184B) || X25519 pub (32B)` = 1216 bytes.
+    pub x25519_mlkem768_share: Vec<u8>,
+}
+
+impl EphemeralClientKeys {
+    pub fn generate() -> Self {
+        let mut rng = OsRng;
+        let x25519_secret = X25519Secret::random_from_rng(rng);
+        let x25519_public = X25519PublicKey::from(&x25519_secret).to_bytes();
+
+        let (mlkem768_dk, mlkem768_ek) = MlKem768::generate(&mut rng);
+        let ek_bytes = mlkem768_ek.as_bytes();
+
+        let mut hybrid_share = Vec::with_capacity(1216);
+        // Per RFC 10024 §3: ML-KEM-768 encapsulation key (1184 bytes) FIRST, X25519 share (32 bytes) SECOND.
+        hybrid_share.extend_from_slice(ek_bytes.as_slice());
+        hybrid_share.extend_from_slice(&x25519_public);
+
+        Self {
+            x25519_secret,
+            x25519_public,
+            mlkem768_dk,
+            x25519_mlkem768_share: hybrid_share,
+        }
+    }
+
+    /// Computes the raw TLS 1.3 ECDHE or PQ/T hybrid shared secret from `ServerHello.key_share`.
+    pub fn compute_shared_secret(
+        &self,
+        group: u16,
+        server_share: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, String> {
+        match group {
+            GROUP_X25519 => {
+                let peer_bytes: [u8; 32] = server_share
+                    .try_into()
+                    .map_err(|_| format!("invalid X25519 server key_share len {}", server_share.len()))?;
+                let peer_pub = X25519PublicKey::from(peer_bytes);
+                let ss = self.x25519_secret.diffie_hellman(&peer_pub);
+                Ok(Zeroizing::new(ss.as_bytes().to_vec()))
+            }
+            GROUP_X25519_MLKEM768 => {
+                // Per RFC 10024 §3: Server share is ML-KEM-768 ciphertext (1088B) || X25519 pub (32B) = 1120B.
+                if server_share.len() != 1120 {
+                    return Err(format!(
+                        "invalid X25519MLKEM768 server key_share len {} (expected 1120)",
+                        server_share.len()
+                    ));
+                }
+                let ct_slice = &server_share[..1088];
+                let x25519_slice: [u8; 32] = server_share[1088..1120]
+                    .try_into()
+                    .map_err(|_| "X25519 slice error".to_string())?;
+
+                let ct = ml_kem::Ciphertext::<MlKem768>::try_from(ct_slice)
+                    .map_err(|_| "invalid ML-KEM-768 ciphertext length".to_string())?;
+                let mlkem_ss = self
+                    .mlkem768_dk
+                    .decapsulate(&ct)
+                    .map_err(|_| "ML-KEM-768 decapsulation failed".to_string())?;
+
+                let peer_pub = X25519PublicKey::from(x25519_slice);
+                let x25519_ss = self.x25519_secret.diffie_hellman(&peer_pub);
+
+                // Per RFC 10024 §3: Combined secret = ML-KEM secret (32B) || X25519 secret (32B) = 64B.
+                let mut combined = Zeroizing::new(Vec::with_capacity(64));
+                combined.extend_from_slice(mlkem_ss.as_slice());
+                combined.extend_from_slice(x25519_ss.as_bytes());
+                Ok(combined)
+            }
+            other => Err(format!(
+                "TODO(sprint-2): server selected group 0x{other:04X} (only X25519 and X25519MLKEM768 key shares are pre-generated in Sprint 1)"
+            )),
+        }
+    }
+}
+
+/// Outcome of attempting to extract the server's X.509 certificate chain over TLS 1.3.
+#[derive(Debug, Clone)]
+pub enum Tls13CertOutcome {
+    /// Successfully decrypted TLS 1.3 `Certificate` message and parsed X.509 certificates.
+    Decrypted(Vec<PublicKeyInventory>),
+    /// Handshake negotiated TLS 1.3 (so protocol, cipher, and PQC group ARE known),
+    /// while certificate extraction hit a documented Sprint 1 fallback stub.
+    StubPending { reason: String },
+}
+
+/// Decrypts TLS 1.3 `ApplicationData` (`0x17`) handshake records using RFC 8446 §7.1 key schedule.
+pub fn try_decrypt_tls13_certificates(
+    cipher_suite: u16,
+    shared_secret: &[u8],
+    client_hello_hs: &[u8],
+    server_hello_hs: &[u8],
+    encrypted_records: &[TlsRecord],
+) -> Tls13CertOutcome {
+    let key_material = match cipher_suite {
+        0x1301 | 0x1303 => derive_sha256_hs_keys(cipher_suite, shared_secret, client_hello_hs, server_hello_hs),
+        0x1302 => derive_sha384_hs_keys(shared_secret, client_hello_hs, server_hello_hs),
+        other => {
+            // TODO(sprint-2): Add TLS_AES_128_CCM_SHA256 (0x1304) record decryption if needed for IoT devices.
+            return Tls13CertOutcome::StubPending {
+                reason: format!("TODO(sprint-2): TLS 1.3 cipher 0x{other:04X} AEAD decryptor stub"),
+            };
+        }
+    };
+
+    let (key, iv) = match key_material {
+        Ok(pair) => pair,
+        Err(reason) => return Tls13CertOutcome::StubPending { reason },
+    };
+
+    let mut decrypted_hs_stream = Vec::new();
+    let mut seq: u64 = 0;
+
+    for rec in encrypted_records {
+        if rec.content_type == 0x14 {
+            // Middlebox compatibility ChangeCipherSpec record — ignore per RFC 8446 §5.
+            continue;
+        }
+        if rec.content_type != 0x17 {
+            continue;
+        }
+
+        match decrypt_single_tls13_record(cipher_suite, &key, &iv, seq, rec) {
+            Ok((inner_type, plaintext)) => {
+                seq += 1;
+                if inner_type == 0x16 {
+                    // Handshake plaintext
+                    decrypted_hs_stream.extend_from_slice(&plaintext);
+                    // Check if we already have HandshakeType::Certificate (11) or CompressedCertificate (25)
+                    if let Ok(msgs) = split_handshake_messages(&decrypted_hs_stream) {
+                        for (msg_type, body, _) in msgs {
+                            if msg_type == 25 {
+                                // TODO(sprint-2): Implement RFC 8879 brotli/zlib CertificateCompression decoding.
+                                return Tls13CertOutcome::StubPending {
+                                    reason: "TODO(sprint-2): Server sent RFC 8879 CompressedCertificate (msg 25)".to_string(),
+                                };
+                            }
+                            if msg_type == 11 {
+                                match parse_certificate_message_der_list(body, true) {
+                                    Ok(ders) => {
+                                        let mut certs = Vec::new();
+                                        for der in &ders {
+                                            if let Ok(info) = inspect_der_certificate(der) {
+                                                certs.push(info);
+                                            }
+                                        }
+                                        if !certs.is_empty() {
+                                            return Tls13CertOutcome::Decrypted(certs);
+                                        }
+                                    }
+                                    Err(e) => {
+                                        return Tls13CertOutcome::StubPending {
+                                            reason: format!("TLS 1.3 Certificate message framing error: {e:?}"),
+                                        };
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if inner_type == 0x15 {
+                    return Tls13CertOutcome::StubPending {
+                        reason: "Server sent encrypted TLS 1.3 Alert before Certificate".to_string(),
+                    };
+                }
+            }
+            Err(reason) => {
+                return Tls13CertOutcome::StubPending { reason };
+            }
+        }
+    }
+
+    // TODO(sprint-2): Handle servers requiring additional TCP reads when Certificate spans >8 records.
+    Tls13CertOutcome::StubPending {
+        reason: "TLS 1.3 ServerHello verified; Certificate message not yet complete in initial read window".to_string(),
+    }
+}
+
+fn derive_sha256_hs_keys(
+    cipher_suite: u16,
+    shared_secret: &[u8],
+    ch_hs: &[u8],
+    sh_hs: &[u8],
+) -> Result<(Zeroizing<Vec<u8>>, [u8; 12]), String> {
+    let empty_hash = Sha256::digest([]);
+    let (_, early_secret) = Hkdf::<Sha256>::extract(Some(&[0u8; 32]), &[0u8; 32]);
+    let derived = hkdf_expand_label_sha256(&early_secret, b"derived", &empty_hash, 32)?;
+
+    let (_, hs_secret) = Hkdf::<Sha256>::extract(Some(&derived), shared_secret);
+
+    let mut transcript = Sha256::new();
+    transcript.update(ch_hs);
+    transcript.update(sh_hs);
+    let ch_sh_hash = transcript.finalize();
+
+    let s_hs_traffic_raw = hkdf_expand_label_sha256(&hs_secret, b"s hs traffic", &ch_sh_hash, 32)?;
+    let s_hs_prk = Hkdf::<Sha256>::from_prk(&s_hs_traffic_raw)
+        .map_err(|_| "invalid SHA-256 traffic PRK".to_string())?;
+
+    let key_len = match cipher_suite {
+        0x1301 => 16, // AES-128-GCM
+        0x1303 => 32, // ChaCha20-Poly1305
+        _ => return Err("unsupported SHA-256 cipher".to_string()),
+    };
+    let key = Zeroizing::new(hkdf_expand_label_sha256(&s_hs_prk, b"key", &[], key_len)?);
+    let iv_vec = hkdf_expand_label_sha256(&s_hs_prk, b"iv", &[], 12)?;
+    let iv: [u8; 12] = iv_vec.try_into().map_err(|_| "IV len mismatch".to_string())?;
+    Ok((key, iv))
+}
+
+fn derive_sha384_hs_keys(
+    shared_secret: &[u8],
+    ch_hs: &[u8],
+    sh_hs: &[u8],
+) -> Result<(Zeroizing<Vec<u8>>, [u8; 12]), String> {
+    let empty_hash = Sha384::digest([]);
+    let (_, early_secret) = Hkdf::<Sha384>::extract(Some(&[0u8; 48]), &[0u8; 48]);
+    let derived = hkdf_expand_label_sha384(&early_secret, b"derived", &empty_hash, 48)?;
+
+    let (_, hs_secret) = Hkdf::<Sha384>::extract(Some(&derived), shared_secret);
+
+    let mut transcript = Sha384::new();
+    transcript.update(ch_hs);
+    transcript.update(sh_hs);
+    let ch_sh_hash = transcript.finalize();
+
+    let s_hs_traffic_raw = hkdf_expand_label_sha384(&hs_secret, b"s hs traffic", &ch_sh_hash, 48)?;
+    let s_hs_prk = Hkdf::<Sha384>::from_prk(&s_hs_traffic_raw)
+        .map_err(|_| "invalid SHA-384 traffic PRK".to_string())?;
+
+    let key = Zeroizing::new(hkdf_expand_label_sha384(&s_hs_prk, b"key", &[], 32)?);
+    let iv_vec = hkdf_expand_label_sha384(&s_hs_prk, b"iv", &[], 12)?;
+    let iv: [u8; 12] = iv_vec.try_into().map_err(|_| "IV len mismatch".to_string())?;
+    Ok((key, iv))
+}
+
+fn build_hkdf_label(label: &[u8], context: &[u8], out_len: usize) -> Vec<u8> {
+    let full_label_len = 6 + label.len();
+    let mut info = Vec::with_capacity(4 + full_label_len + context.len());
+    info.extend_from_slice(&(out_len as u16).to_be_bytes());
+    info.push(full_label_len as u8);
+    info.extend_from_slice(b"tls13 ");
+    info.extend_from_slice(label);
+    info.push(context.len() as u8);
+    info.extend_from_slice(context);
+    info
+}
+
+fn hkdf_expand_label_sha256(
+    hkdf: &Hkdf<Sha256>,
+    label: &[u8],
+    context: &[u8],
+    out_len: usize,
+) -> Result<Vec<u8>, String> {
+    let info = build_hkdf_label(label, context, out_len);
+    let mut okm = vec![0u8; out_len];
+    hkdf.expand(&info, &mut okm)
+        .map_err(|_| "HKDF-SHA256 expand failed".to_string())?;
+    Ok(okm)
+}
+
+fn hkdf_expand_label_sha384(
+    hkdf: &Hkdf<Sha384>,
+    label: &[u8],
+    context: &[u8],
+    out_len: usize,
+) -> Result<Vec<u8>, String> {
+    let info = build_hkdf_label(label, context, out_len);
+    let mut okm = vec![0u8; out_len];
+    hkdf.expand(&info, &mut okm)
+        .map_err(|_| "HKDF-SHA384 expand failed".to_string())?;
+    Ok(okm)
+}
+
+fn decrypt_single_tls13_record(
+    cipher_suite: u16,
+    key: &[u8],
+    iv: &[u8; 12],
+    seq: u64,
+    rec: &TlsRecord,
+) -> Result<(u8, Vec<u8>), String> {
+    if rec.payload.len() < 17 {
+        return Err("TLS 1.3 ciphertext record shorter than AEAD tag".to_string());
+    }
+    let mut nonce = *iv;
+    let seq_bytes = seq.to_be_bytes();
+    for i in 0..8 {
+        nonce[4 + i] ^= seq_bytes[i];
+    }
+
+    // AAD per RFC 8446 §5.2: opaque_type (0x17) || legacy_record_version (0x0303) || uint16 length
+    let mut aad = [0u8; 5];
+    aad[0] = rec.content_type;
+    aad[1..3].copy_from_slice(&rec.legacy_version.to_be_bytes());
+    aad[3..5].copy_from_slice(&(rec.payload.len() as u16).to_be_bytes());
+
+    let tag_offset = rec.payload.len() - 16;
+    let mut buffer = rec.payload[..tag_offset].to_vec();
+    let tag_bytes = &rec.payload[tag_offset..];
+
+    match cipher_suite {
+        0x1301 => {
+            let cipher = Aes128Gcm::new_from_slice(key).map_err(|_| "AES-128 key init error")?;
+            let tag = Tag::from_slice(tag_bytes);
+            cipher
+                .decrypt_in_place_detached(AesNonce::from_slice(&nonce), &aad, &mut buffer, tag)
+                .map_err(|_| "TLS 1.3 AES-128-GCM authentication tag mismatch".to_string())?;
+        }
+        0x1302 => {
+            let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| "AES-256 key init error")?;
+            let tag = Tag::from_slice(tag_bytes);
+            cipher
+                .decrypt_in_place_detached(AesNonce::from_slice(&nonce), &aad, &mut buffer, tag)
+                .map_err(|_| "TLS 1.3 AES-256-GCM authentication tag mismatch".to_string())?;
+        }
+        0x1303 => {
+            let cipher =
+                ChaCha20Poly1305::new_from_slice(key).map_err(|_| "ChaCha20 key init error")?;
+            let tag = chacha20poly1305::Tag::from_slice(tag_bytes);
+            cipher
+                .decrypt_in_place_detached(ChaChaNonce::from_slice(&nonce), &aad, &mut buffer, tag)
+                .map_err(|_| "TLS 1.3 ChaCha20-Poly1305 authentication tag mismatch".to_string())?;
+        }
+        _ => return Err("unsupported TLS 1.3 AEAD cipher".to_string()),
+    }
+
+    // Strip TLSInnerPlaintext zero padding from end to find inner ContentType byte (RFC 8446 §5.4)
+    while buffer.last() == Some(&0) {
+        buffer.pop();
+    }
+    let inner_type = buffer
+        .pop()
+        .ok_or_else(|| "malformed TLSInnerPlaintext (all zeros)".to_string())?;
+    Ok((inner_type, buffer))
+}

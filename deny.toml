@@ -1,0 +1,46 @@
+# Copyright (C) 2026 Cipher Sentinel Contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# cargo-deny configuration enforcing strict AGPL-3.0-only license compatibility
+# and banning unauthorized HTTP/exfiltration crates across the entire dependency graph.
+
+[graph]
+all-features = true
+
+[advisories]
+ignore = []
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+    "AGPL-3.0-only",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+deny = [
+    # Ban HTTP client libraries (enforces Invariant S5: No Exfiltration)
+    { name = "reqwest" },
+    { name = "ureq" },
+    { name = "hyper" },
+    { name = "curl" },
+    { name = "isahc" },
+    { name = "surf" },
+    { name = "minreq" },
+    { name = "attohttpc" },
+    # Ban C/OpenSSL wrappers carrying legacy OpenSSL advertising clauses
+    { name = "openssl-sys" },
+    { name = "aws-lc-sys" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

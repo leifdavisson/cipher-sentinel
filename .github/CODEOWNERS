@@ -1,0 +1,6 @@
+# Require maintainer review on formal verification harnesses, safety core, and rule data
+/crates/sentinel-verified/ @leifdavisson
+/crates/sentinel-rules/data/ @leifdavisson
+/.github/workflows/ @leifdavisson
+/deny.toml @leifdavisson
+/clippy.toml @leifdavisson

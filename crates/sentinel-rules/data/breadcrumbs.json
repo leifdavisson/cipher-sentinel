@@ -1,0 +1,129 @@
+{
+  "RSA-1024-KEY-OR-CERT": {
+    "severity": "CRITICAL",
+    "summary": "RSA-1024 (or weaker) public key detected. Within reach of large classical compute fleets; retire immediately.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Inspect exact key bit length and fingerprint before rotation so you only remove the weak 1024-bit entry.",
+        "command": "openssl x509 -in <CERT_PATH> -noout -text | grep -E 'Public-Key:|Issuer:|Subject:'  # Or for SSH: ssh-keygen -lf <KEY_FILE>",
+        "verification": "Confirms key length < 2048 bits and records exact SHA256 fingerprint."
+      },
+      {
+        "order": 2,
+        "os": "linux/macos",
+        "action": "For TLS: generate an ECDSA P-256 key and CSR. For SSH: generate a passphrase-protected Ed25519 key.",
+        "command": "openssl ecparam -genkey -name prime256v1 -noout -out new_ecdsa.key && ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_rotated",
+        "verification": "New ECDSA or Ed25519 key file exists with 0600 permissions."
+      },
+      {
+        "order": 3,
+        "os": "windows",
+        "action": "On Windows (PowerShell / Windows OpenSSH): generate ECDSA TLS cert CSR or Ed25519 SSH key.",
+        "command": "ssh-keygen.exe -t ed25519 -f $env:USERPROFILE\\.ssh\\id_ed25519_rotated",
+        "verification": "Get-ChildItem $env:USERPROFILE\\.ssh\\id_ed25519_rotated*"
+      },
+      {
+        "order": 4,
+        "os": "all",
+        "action": "Deploy the replacement key/certificate first, verify login/TLS handshake works, then remove ONLY the verified 1024-bit key line by matching its unique comment or base64 suffix (never run a blanket sed on 'ssh-rsa AAAAB3NzaC1yc2E', which matches 2048/4096-bit keys too).",
+        "command": "ssh -o PubkeyAcceptedAlgorithms=ssh-ed25519 -i ~/.ssh/id_ed25519_rotated <USER>@<HOST> whoami",
+        "verification": "Re-run `sentinel scan` and confirm zero CRITICAL RSA-1024 findings remain."
+      }
+    ]
+  },
+  "STATIC-RSA-TLS12": {
+    "severity": "HIGH",
+    "summary": "Server accepts TLS 1.2 static-RSA key transport (TLS_RSA_WITH_*). Recorded traffic lacks Forward Secrecy and can be decrypted retroactively if the RSA key ever leaks or breaks.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "linux/macos",
+        "action": "Disable non-ephemeral kRSA cipher suites in Nginx, Apache, HAProxy, or Envoy so only TLS 1.3 and TLS 1.2 ECDHE/DHE suites remain.",
+        "command": "# Nginx ssl_ciphers: ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;",
+        "verification": "nginx -t && systemctl reload nginx"
+      },
+      {
+        "order": 2,
+        "os": "windows",
+        "action": "On Windows Server / IIS, disable TLS_RSA_WITH_* cipher suites via PowerShell TLS Cipher Suite cmdlets.",
+        "command": "Get-TlsCipherSuite | Where-Object { $_.Name -like 'TLS_RSA_WITH_*' } | ForEach-Object { Disable-TlsCipherSuite -Name $_.Name }",
+        "verification": "Get-TlsCipherSuite | Where-Object { $_.Name -like 'TLS_RSA_WITH_*' }  # Expect empty output"
+      },
+      {
+        "order": 3,
+        "os": "all",
+        "action": "Verify static-RSA suites are rejected using Cipher Sentinel audit mode.",
+        "command": "sentinel scan --target <HOST>:<PORT> --mode audit",
+        "verification": "Zero STATIC-RSA-TLS12 findings reported."
+      }
+    ]
+  },
+  "MISSING-PQC-HYBRID-KEX-TLS": {
+    "severity": "MEDIUM",
+    "summary": "Endpoint did not negotiate post-quantum hybrid key exchange (X25519MLKEM768, RFC 10024 / FIPS 203).",
+    "steps": [
+      {
+        "order": 1,
+        "os": "linux/macos",
+        "action": "Upgrade TLS termination stack to OpenSSL 3.5+, BoringSSL, AWS-LC, or Caddy/Cloudflare edge and include X25519MLKEM768 in TLS 1.3 groups.",
+        "command": "# OpenSSL 3.5+ / Nginx: ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1:secp384r1;",
+        "verification": "openssl version"
+      },
+      {
+        "order": 2,
+        "os": "all",
+        "action": "Re-test hybrid ML-KEM key share negotiation in fast mode.",
+        "command": "sentinel scan --target <HOST>:<PORT> --mode fast",
+        "verification": "Output reports negotiated group `X25519MLKEM768`."
+      }
+    ]
+  },
+  "RSA-CERT-ECDSA-MIGRATION": {
+    "severity": "LOW",
+    "summary": "RSA>=2048 signing certificate in use. Not an emergency (no evidence of an RSA-2048 break), but migrating TLS certs to ECDSA P-256/P-384 removes RSA from authentication ahead of NIST IR 8547 (2030).",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Configure your ACME client (Certbot, cert-manager, acme.sh) to request ECDSA P-256 keys on the next scheduled renewal window (avoid rushed out-of-band rotation).",
+        "command": "certbot renew --key-type ecdsa --elliptic-curve secp256r1 --dry-run",
+        "verification": "Dry-run renewal succeeds without errors."
+      }
+    ]
+  },
+  "SSH-LEGACY-RSA-OR-MISSING-MLKEM": {
+    "severity": "MEDIUM",
+    "summary": "SSH server or local SSH key relies on RSA or lacks OpenSSH hybrid post-quantum KEX (mlkem768x25519-sha256).",
+    "steps": [
+      {
+        "order": 1,
+        "os": "linux/macos",
+        "action": "Upgrade to OpenSSH 9.9+/10.0+ and ensure sshd_config enables mlkem768x25519-sha256 and ssh-ed25519 host keys.",
+        "command": "# /etc/ssh/sshd_config:\nKexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256\nHostKey /etc/ssh/ssh_host_ed25519_key",
+        "verification": "sshd -t && systemctl reload sshd"
+      },
+      {
+        "order": 2,
+        "os": "windows",
+        "action": "Update Windows OpenSSH (`C:\\ProgramData\\ssh\\sshd_config`) to prefer ssh-ed25519 host keys and modern KexAlgorithms.",
+        "command": "Restart-Service sshd",
+        "verification": "sentinel scan --target <HOST>:22 --mode audit"
+      }
+    ]
+  },
+  "LEGACY-PROTOCOL-OR-BROKEN-CIPHER": {
+    "severity": "CRITICAL",
+    "summary": "Endpoint accepted a broken cipher (NULL, EXPORT, RC4, 3DES) or deprecated protocol (SSL 3.0, TLS 1.0, TLS 1.1).",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Restrict minimum TLS protocol version to TLS 1.2 (preferring TLS 1.3) and remove 3DES, RC4, NULL, and EXPORT ciphers.",
+        "command": "# Nginx: ssl_protocols TLSv1.2 TLSv1.3;",
+        "verification": "sentinel scan --target <HOST>:<PORT> --mode extensive"
+      }
+    ]
+  }
+}

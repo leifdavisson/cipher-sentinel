@@ -1,0 +1,28 @@
+# Copyright (C) 2026 Cipher Sentinel Contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+[package]
+name = "sentinel-scanner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Capability-gated network prober orchestration and cross-platform read-only filesystem scanner"
+
+[lints]
+workspace = true
+
+[dependencies]
+sentinel-verified.workspace = true
+sentinel-core.workspace = true
+sentinel-rules.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+base64.workspace = true

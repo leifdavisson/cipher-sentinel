@@ -1,0 +1,280 @@
+// Copyright (C) 2026 Cipher Sentinel Contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+use rand::RngCore;
+use sentinel_verified::tls_wire::{
+    build_client_hello_record, client_hello_handshake_slice, parse_certificate_message_der_list,
+    parse_server_hello_body, split_handshake_messages, ClientHelloSpec, KeyShareOffer, TlsRecord,
+    WireError, GROUP_SECP256R1, GROUP_SECP384R1, GROUP_X25519, GROUP_X25519_MLKEM768,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::cert_inspector::{inspect_der_certificate, PublicKeyInventory};
+use crate::cipher_catalog::{
+    format_named_group, format_tls_version, lookup_cipher, CipherInfo, ExtensiveProbeGroup,
+};
+use crate::tls13_decrypt::{
+    try_decrypt_tls13_certificates, EphemeralClientKeys, Tls13CertOutcome,
+};
+
+/// Result of a single Sans-I/O TLS handshake probe.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TlsProbeSummary {
+    pub probe_label: String,
+    pub negotiated_version_code: u16,
+    pub negotiated_version: String,
+    pub cipher: CipherInfo,
+    pub negotiated_group: Option<String>,
+    pub negotiated_group_code: Option<u16>,
+    pub is_pqc_hybrid_kex: bool,
+    pub certificates: Vec<PublicKeyInventory>,
+    pub tls13_cert_stub_note: Option<String>,
+}
+
+/// Prepared outbound `ClientHello` plus retained ephemeral secrets for processing the server's reply.
+pub struct PreparedTlsProbe {
+    pub label: String,
+    pub client_hello_record: Vec<u8>,
+    ephemeral_keys: Option<EphemeralClientKeys>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TlsProberError {
+    #[error("wire framing error: {0:?}")]
+    Wire(WireError),
+    #[error("server responded with TLS Alert (level={0}, description={1})")]
+    ServerAlert(u8, u8),
+    #[error("no ServerHello received in server response")]
+    MissingServerHello,
+}
+
+const DEFAULT_DUAL_CIPHERS: &[u16] = &[
+    // TLS 1.3
+    0x1301, 0x1302, 0x1303,
+    // TLS 1.2 ECDHE AEAD
+    0xC02B, 0xC02C, 0xC02F, 0xC030, 0xCCA8, 0xCCA9,
+    // TLS 1.2 CBC & Static-RSA fallback so legacy RSA-1024 appliances still complete ServerHello+Cert
+    0xC013, 0xC014, 0x009C, 0x009D, 0x002F, 0x0035, 0x000A,
+];
+
+const DEFAULT_SIG_ALGS: &[u16] = &[
+    0x0403, // ecdsa_secp256r1_sha256
+    0x0503, // ecdsa_secp384r1_sha384
+    0x0807, // ed25519
+    0x0804, // rsa_pss_rsae_sha256
+    0x0805, // rsa_pss_rsae_sha384
+    0x0806, // rsa_pss_rsae_sha512
+    0x0401, // rsa_pkcs1_sha256
+    0x0201, // rsa_pkcs1_sha1 (included intentionally so legacy SHA-1/RSA-1024 certs are surfaced!)
+];
+
+impl PreparedTlsProbe {
+    /// Builds the primary dual-version (`TLS 1.3` + `TLS 1.2`) PQC-capable `ClientHello` used in `fast` and `audit` modes.
+    pub fn new_primary_pqc_probe(sni: Option<&str>) -> Result<Self, TlsProberError> {
+        let keys = EphemeralClientKeys::generate();
+        let mut random = [0u8; 32];
+        let mut session_id = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut random);
+        rand::rngs::OsRng.fill_bytes(&mut session_id);
+
+        let key_shares = [
+            KeyShareOffer {
+                group: GROUP_X25519_MLKEM768,
+                key_exchange: &keys.x25519_mlkem768_share,
+            },
+            KeyShareOffer {
+                group: GROUP_X25519,
+                key_exchange: &keys.x25519_public,
+            },
+        ];
+
+        let spec = ClientHelloSpec {
+            record_legacy_version: 0x0301,
+            client_version: 0x0303,
+            random,
+            session_id: &session_id,
+            cipher_suites: DEFAULT_DUAL_CIPHERS,
+            sni,
+            supported_versions: &[0x0304, 0x0303, 0x0302, 0x0301],
+            supported_groups: &[
+                GROUP_X25519_MLKEM768,
+                GROUP_X25519,
+                GROUP_SECP256R1,
+                GROUP_SECP384R1,
+            ],
+            signature_algorithms: DEFAULT_SIG_ALGS,
+            key_shares: &key_shares,
+        };
+
+        let client_hello_record =
+            build_client_hello_record(&spec).map_err(TlsProberError::Wire)?;
+
+        Ok(Self {
+            label: "Primary TLS 1.3 (X25519MLKEM768) + TLS 1.2 Probe".to_string(),
+            client_hello_record,
+            ephemeral_keys: Some(keys),
+        })
+    }
+
+    /// Builds a cipher-specific probe for `--mode audit` (static-RSA check) or `--mode extensive`.
+    pub fn new_cipher_group_probe(
+        group: &ExtensiveProbeGroup,
+        sni: Option<&str>,
+    ) -> Result<Self, TlsProberError> {
+        let mut random = [0u8; 32];
+        let mut session_id = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut random);
+        rand::rngs::OsRng.fill_bytes(&mut session_id);
+
+        let record_ver = if group.client_version == 0x0300 {
+            0x0300
+        } else {
+            0x0301
+        };
+
+        let groups: &[u16] = if group.client_version >= 0x0301 {
+            &[GROUP_X25519, GROUP_SECP256R1, GROUP_SECP384R1]
+        } else {
+            &[]
+        };
+        let sigs: &[u16] = if group.client_version == 0x0303 {
+            DEFAULT_SIG_ALGS
+        } else {
+            &[]
+        };
+
+        let spec = ClientHelloSpec {
+            record_legacy_version: record_ver,
+            client_version: group.client_version,
+            random,
+            session_id: &session_id,
+            cipher_suites: group.ciphers,
+            sni: if group.client_version >= 0x0301 { sni } else { None },
+            supported_versions: group.supported_versions,
+            supported_groups: groups,
+            signature_algorithms: sigs,
+            key_shares: &[],
+        };
+
+        let client_hello_record =
+            build_client_hello_record(&spec).map_err(TlsProberError::Wire)?;
+
+        Ok(Self {
+            label: group.label.to_string(),
+            client_hello_record,
+            ephemeral_keys: None,
+        })
+    }
+
+    /// Parses deframed server `TlsRecord`s into a `TlsProbeSummary`.
+    pub fn parse_server_records(
+        &self,
+        records: &[TlsRecord],
+    ) -> Result<TlsProbeSummary, TlsProberError> {
+        let mut cleartext_hs_bytes = Vec::new();
+        let mut post_sh_records = Vec::new();
+        let mut seen_server_hello = false;
+
+        for rec in records {
+            match rec.content_type {
+                0x15 => {
+                    // Alert record
+                    if !seen_server_hello && rec.payload.len() >= 2 {
+                        return Err(TlsProberError::ServerAlert(rec.payload[0], rec.payload[1]));
+                    }
+                }
+                0x16 if !seen_server_hello => {
+                    cleartext_hs_bytes.extend_from_slice(&rec.payload);
+                    let msgs = split_handshake_messages(&cleartext_hs_bytes)
+                        .map_err(TlsProberError::Wire)?;
+                    if msgs.iter().any(|(t, _, _)| *t == 0x02) {
+                        seen_server_hello = true;
+                    }
+                }
+                0x16 => {
+                    cleartext_hs_bytes.extend_from_slice(&rec.payload);
+                }
+                0x14 | 0x17 if seen_server_hello => {
+                    post_sh_records.push(rec.clone());
+                }
+                _ => {}
+            }
+        }
+
+        let hs_msgs =
+            split_handshake_messages(&cleartext_hs_bytes).map_err(TlsProberError::Wire)?;
+        let (_, sh_body, sh_full_hs) = hs_msgs
+            .iter()
+            .find(|(t, _, _)| *t == 0x02)
+            .copied()
+            .ok_or(TlsProberError::MissingServerHello)?;
+
+        let sh = parse_server_hello_body(sh_body).map_err(TlsProberError::Wire)?;
+        let cipher = lookup_cipher(sh.cipher_suite);
+        let negotiated_group = sh.key_share_group.map(format_named_group).map(String::from);
+        let is_pqc_hybrid_kex = matches!(sh.key_share_group, Some(0x11EB..=0x11ED));
+
+        let mut certificates = Vec::new();
+        let mut tls13_cert_stub_note = None;
+
+        if sh.negotiated_version == 0x0304 {
+            // TLS 1.3 path: attempt pure-Rust HKDF + AEAD Certificate decryption, falling back cleanly to stubs!
+            if sh.is_hello_retry_request {
+                // TODO(sprint-2): Send follow-up ClientHello on same socket when server requests secp256r1/secp384r1 HRR.
+                tls13_cert_stub_note = Some(format!(
+                    "TODO(sprint-2): Server issued HelloRetryRequest for group {:?}",
+                    negotiated_group
+                ));
+            } else if let (Some(keys), Some(grp)) = (&self.ephemeral_keys, sh.key_share_group) {
+                match keys.compute_shared_secret(grp, &sh.key_share_bytes) {
+                    Ok(shared_secret) => {
+                        let ch_hs = client_hello_handshake_slice(&self.client_hello_record)
+                            .map_err(TlsProberError::Wire)?;
+                        match try_decrypt_tls13_certificates(
+                            sh.cipher_suite,
+                            &shared_secret,
+                            ch_hs,
+                            sh_full_hs,
+                            &post_sh_records,
+                        ) {
+                            Tls13CertOutcome::Decrypted(certs) => certificates = certs,
+                            Tls13CertOutcome::StubPending { reason } => {
+                                tls13_cert_stub_note = Some(reason);
+                            }
+                        }
+                    }
+                    Err(reason) => {
+                        tls13_cert_stub_note = Some(reason);
+                    }
+                }
+            } else {
+                tls13_cert_stub_note = Some(
+                    "TLS 1.3 negotiated without ephemeral key_share context".to_string(),
+                );
+            }
+        } else {
+            // TLS <= 1.2 path: Certificate message (11) is sent in cleartext!
+            if let Some((_, cert_body, _)) = hs_msgs.iter().find(|(t, _, _)| *t == 11) {
+                if let Ok(ders) = parse_certificate_message_der_list(cert_body, false) {
+                    for der in &ders {
+                        if let Ok(info) = inspect_der_certificate(der) {
+                            certificates.push(info);
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(TlsProbeSummary {
+            probe_label: self.label.clone(),
+            negotiated_version_code: sh.negotiated_version,
+            negotiated_version: format_tls_version(sh.negotiated_version).to_string(),
+            cipher,
+            negotiated_group,
+            negotiated_group_code: sh.key_share_group,
+            is_pqc_hybrid_kex,
+            certificates,
+            tls13_cert_stub_note,
+        })
+    }
+}

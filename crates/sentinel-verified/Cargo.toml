@@ -1,0 +1,17 @@
+# Copyright (C) 2026 Cipher Sentinel Contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+[package]
+name = "sentinel-verified"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure #![no_std] Sans-I/O safety primitives formally verified with Kani"
+
+[lints]
+workspace = true
+
+[dependencies]
+# Intentionally zero external runtime dependencies so Kani model-checking
+# runs deterministically and rapidly with zero OS syscall surface.
