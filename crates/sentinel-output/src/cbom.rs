@@ -303,11 +303,7 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
 
             for cert in &probe.certificates {
                 let (pk_prim, pk_qlevel) = classify_public_key_primitive(&cert.algorithm);
-                let param = if cert.key_size_bits > 0 {
-                    Some(cert.key_size_bits.to_string())
-                } else {
-                    None
-                };
+                let param = cert.key_size_bits.map(|b| b.to_string());
                 let spki_alg_ref = emit_algo_component(
                     &mut components,
                     &mut idx,
@@ -332,11 +328,7 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
                         certificate_properties: None,
                         related_crypto_material_properties: Some(RelatedCryptoMaterialProperties {
                             r#type: "public-key".to_string(),
-                            size: if cert.key_size_bits > 0 {
-                                Some(cert.key_size_bits)
-                            } else {
-                                None
-                            },
+                            size: cert.key_size_bits,
                             algorithm_ref: Some(spki_alg_ref),
                         }),
                         protocol_properties: None,
@@ -355,15 +347,16 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
                     )
                 });
 
+                let bits_label = cert
+                    .key_size_bits
+                    .map(|b| b.to_string())
+                    .unwrap_or_else(|| "unknown".to_string());
                 let cert_ref = format!("crypto-cert-{idx}");
                 idx += 1;
                 components.push(CbomComponent {
                     r#type: "cryptographic-asset",
                     bom_ref: cert_ref.clone(),
-                    name: format!(
-                        "{}-{} Certificate ({})",
-                        cert.algorithm, cert.key_size_bits, target.target
-                    ),
+                    name: format!("{}-{bits_label} Certificate ({})", cert.algorithm, target.target),
                     description: None,
                     crypto_properties: CryptoProperties {
                         asset_type: "certificate".to_string(),
@@ -472,11 +465,7 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
     // 3. Export local cryptographic file discoveries
     for local in &report.local_discoveries {
         let (prim, qlevel) = classify_public_key_primitive(&local.key_info.algorithm);
-        let param = if local.key_info.key_size_bits > 0 {
-            Some(local.key_info.key_size_bits.to_string())
-        } else {
-            None
-        };
+        let param = local.key_info.key_size_bits.map(|b| b.to_string());
         let alg_ref = emit_algo_component(
             &mut components,
             &mut idx,
@@ -492,16 +481,16 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
         } else {
             "public-key"
         };
+        let name_label = match local.key_info.key_size_bits {
+            Some(b) => format!("{}-{b}", local.key_info.algorithm),
+            None => format!("{} (size unknown)", local.key_info.algorithm),
+        };
         let mat_ref = format!("crypto-local-{idx}");
         idx += 1;
         components.push(CbomComponent {
             r#type: "cryptographic-asset",
             bom_ref: mat_ref,
-            name: if local.key_info.key_size_bits > 0 {
-                format!("{}-{}", local.key_info.algorithm, local.key_info.key_size_bits)
-            } else {
-                local.key_info.algorithm.clone()
-            },
+            name: name_label,
             description: Some(format!("{} at {}", local.asset_kind, local.path)),
             crypto_properties: CryptoProperties {
                 asset_type: "related-crypto-material".to_string(),
@@ -510,11 +499,7 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
                 certificate_properties: None,
                 related_crypto_material_properties: Some(RelatedCryptoMaterialProperties {
                     r#type: mat_type.to_string(),
-                    size: if local.key_info.key_size_bits > 0 {
-                        Some(local.key_info.key_size_bits)
-                    } else {
-                        None
-                    },
+                    size: local.key_info.key_size_bits,
                     algorithm_ref: Some(alg_ref),
                 }),
                 protocol_properties: None,
@@ -550,7 +535,7 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
 mod tests {
     use super::*;
     use chrono::Utc;
-    use sentinel_core::cert_inspector::PublicKeyInventory;
+    use sentinel_core::cert_inspector::{KeyContextKind, PublicKeyInventory};
     use sentinel_core::ssh_prober::SshProbeSummary;
     use sentinel_scanner::engine::TargetScanOutcome;
     use sentinel_scanner::local_fs::LocalAssetDiscovery;
@@ -586,7 +571,10 @@ mod tests {
                 asset_kind: "ssh-public-key".to_string(),
                 key_info: PublicKeyInventory {
                     algorithm: "RSA".to_string(),
-                    key_size_bits: 1024,
+                    key_size_bits: Some(1024),
+                    context_kind: KeyContextKind::SshHostOrAuthorizedKey,
+                    sha256_fingerprint: None,
+                    parse_note: None,
                     signature_algorithm: None,
                     subject: Some("root@legacy".to_string()),
                     issuer: None,
