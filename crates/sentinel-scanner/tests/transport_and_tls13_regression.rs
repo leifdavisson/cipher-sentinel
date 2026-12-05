@@ -183,7 +183,9 @@ fn refused_connection_short_circuits_extensive_catalog() {
         ScanMode::Extensive,
         IpPolicy::AllowEnterprisePrivate,
         false,
-        Duration::from_millis(500),
+        // Use the 3000ms CLI default so Windows Winsock (~2s local SYN retry before WSAECONNREFUSED)
+        // delivers ConnectionRefused instead of timing out prematurely at 500ms; Linux/macOS return in <1ms.
+        Duration::from_millis(3000),
         MAX_HANDSHAKE_BYTES,
         &mut limiter,
         Instant::now(),
