@@ -525,6 +525,26 @@ mod kani_proofs {
     }
 
     #[kani::proof]
+    #[kani::unwind(12)]
+    fn prove_certificate_der_list_parser_bounded() {
+        let raw: [u8; 24] = kani::any();
+        let len: usize = kani::any();
+        let is_tls13: bool = kani::any();
+        kani::assume(len <= 24);
+
+        if let Ok(certs) = parse_certificate_message_der_list(&raw[..len], is_tls13) {
+            let mut total_bytes: usize = 0;
+            let mut idx: usize = 0;
+            while idx < certs.len() {
+                assert!(!certs[idx].is_empty());
+                total_bytes += certs[idx].len();
+                idx += 1;
+            }
+            assert!(total_bytes <= len);
+        }
+    }
+
+    #[kani::proof]
     fn prove_deframer_bounded_and_panic_free() {
         let mut deframer = TlsRecordDeframer::new();
         let chunk: [u8; 16] = kani::any();
