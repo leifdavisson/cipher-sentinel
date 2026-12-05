@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2-rc.1"
 edition = "2021"
 license = "AGPL-3.0-only"
 repository = "https://github.com/leifdavisson/cipher-sentinel"
@@ -27,11 +27,11 @@ disallowed_types = "deny"
 disallowed_methods = "deny"
 
 [workspace.dependencies]
-sentinel-verified = { version = "0.1.0-alpha.1", path = "crates/sentinel-verified" }
-sentinel-core = { version = "0.1.0-alpha.1", path = "crates/sentinel-core" }
-sentinel-rules = { version = "0.1.0-alpha.1", path = "crates/sentinel-rules" }
-sentinel-scanner = { version = "0.1.0-alpha.1", path = "crates/sentinel-scanner" }
-sentinel-output = { version = "0.1.0-alpha.1", path = "crates/sentinel-output" }
+sentinel-verified = { version = "0.1.0-alpha.2-rc.1", path = "crates/sentinel-verified" }
+sentinel-core = { version = "0.1.0-alpha.2-rc.1", path = "crates/sentinel-core" }
+sentinel-rules = { version = "0.1.0-alpha.2-rc.1", path = "crates/sentinel-rules" }
+sentinel-scanner = { version = "0.1.0-alpha.2-rc.1", path = "crates/sentinel-scanner" }
+sentinel-output = { version = "0.1.0-alpha.2-rc.1", path = "crates/sentinel-output" }
 
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

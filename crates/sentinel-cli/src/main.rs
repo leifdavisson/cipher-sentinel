@@ -19,7 +19,7 @@ use sentinel_verified::permits::ScanMode;
 use serde::Deserialize;
 
 const AGPL_NOTICE: &str = "\
-cipher-sentinel (sentinel) v0.1.0-alpha.1
+cipher-sentinel (sentinel) v0.1.0-alpha.2-rc.1
 Copyright (C) 2026 Cipher Sentinel Contributors
 License: GNU Affero General Public License v3.0 only (SPDX: AGPL-3.0-only)
 
