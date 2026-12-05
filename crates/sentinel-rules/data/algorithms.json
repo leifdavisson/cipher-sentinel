@@ -98,7 +98,7 @@
     },
     {
       "name": "X25519MLKEM768",
-      "primitive": "kex",
+      "primitive": "combiner",
       "nist_quantum_security_level": 3,
       "cnsa2_approved": false,
       "key_sizes": [
