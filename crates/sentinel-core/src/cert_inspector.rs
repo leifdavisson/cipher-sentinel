@@ -1027,6 +1027,43 @@ mod tests {
         assert_eq!(root.chain_role, CertChainRole::RootCa);
     }
 
+    /// A minimal PKCS#8 `PrivateKeyInfo` PEM with the given algorithm OID and dummy key bytes.
+    fn synthetic_pkcs8_pem(oid: &[u8]) -> Zeroizing<Vec<u8>> {
+        use base64::Engine as _;
+        use sentinel_testgen::der_tlv;
+        let mut body = der_tlv(0x02, &[0x00]);
+        body.extend_from_slice(&der_tlv(0x30, &der_tlv(0x06, oid)));
+        body.extend_from_slice(&der_tlv(0x04, &der_tlv(0x04, &[0x5A; 32])));
+        let der = der_tlv(0x30, &body);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+        Zeroizing::new(
+            format!("-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n").into_bytes(),
+        )
+    }
+
+    #[test]
+    fn recognises_pqc_and_ed448_pkcs8_private_keys() {
+        let nist = |a: u8, b: u8| vec![0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, a, b];
+        for (oid, name, bits) in [
+            (vec![0x2B, 0x65, 0x71], "Ed448", 456),
+            (nist(0x03, 0x12), "ML-DSA-65", 1952 * 8),
+            (nist(0x03, 0x13), "ML-DSA-87", 2592 * 8),
+            (nist(0x03, 0x14), "SLH-DSA-SHA2-128s", 256),
+            (nist(0x03, 0x1F), "SLH-DSA-SHAKE-256f", 512),
+            (nist(0x04, 0x02), "ML-KEM-768", 1184 * 8),
+            (nist(0x04, 0x03), "ML-KEM-1024", 1568 * 8),
+        ] {
+            let info = inspect_private_key_header_zeroized(synthetic_pkcs8_pem(&oid)).unwrap();
+            assert_eq!(info.algorithm, name);
+            assert_eq!(info.key_size_bits, Some(bits), "{name}");
+            assert!(info.parse_note.is_none(), "{name}: {:?}", info.parse_note);
+        }
+        // An unknown OID in the same arc is still reported as unrecognised, not guessed.
+        let unknown =
+            inspect_private_key_header_zeroized(synthetic_pkcs8_pem(&nist(0x03, 0x7F))).unwrap();
+        assert_eq!(unknown.key_size_bits, None);
+    }
+
     #[test]
     fn self_signed_ca_presented_as_server_leaf_is_classified_leaf() {
         // A server that presents a self-signed `CA:TRUE` certificate as its own end-entity.

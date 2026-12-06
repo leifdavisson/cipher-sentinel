@@ -8,7 +8,7 @@
 
 #[cfg(target_os = "linux")]
 pub fn apply_local_only_network_sandbox() -> &'static str {
-    use landlock::{Access, AccessNet, Ruleset, RulesetAttr, ABI};
+    use landlock::{Access, AccessNet, Ruleset, RulesetAttr, RulesetStatus, ABI};
 
     let abi = ABI::V4;
     let res = Ruleset::default()
@@ -16,9 +16,17 @@ pub fn apply_local_only_network_sandbox() -> &'static str {
         .and_then(|r| r.create())
         .and_then(|r| r.restrict_self());
 
+    // The landlock crate is best-effort by default: `Ok` only means "no error", so the
+    // enforcement status has to be checked before claiming the network is blocked.
     match res {
-        Ok(_) => "linux-landlock-net-blocked",
-        Err(_) => "capability-enforced (kernel lacks Landlock ABI v4)",
+        Ok(status) if status.ruleset == RulesetStatus::FullyEnforced => {
+            "linux-landlock-net-blocked"
+        }
+        Ok(status) if status.ruleset == RulesetStatus::PartiallyEnforced => {
+            "linux-landlock-partial (kernel supports only part of Landlock ABI v4 network rules)"
+        }
+        Ok(_) => "capability-enforced (kernel lacks Landlock ABI v4)",
+        Err(_) => "capability-enforced (Landlock ruleset could not be applied)",
     }
 }
 
