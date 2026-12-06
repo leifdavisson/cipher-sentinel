@@ -2,11 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Cross-platform, read-only local certificate and SSH key scanner.
-//! Enforces symlink/reparse-point avoidance, 1 MiB file size bounds, virtual-device
-//! path exclusions, and `Zeroizing` memory buffers when inspecting private key headers.
+//!
+//! Safety & Cycle-Prevention Design:
+//! - Resolves explicit root `--local` targets and symlinked regular files via `fs::canonicalize`,
+//!   verifying the target is a regular file outside `/proc`, `/sys`, `/dev`, and Windows device namespaces,
+//!   opening the canonical file with `O_NOFOLLOW`, and deduplicating visited canonical paths so OpenSSL
+//!   hash symlinks (`*.0`) never duplicate discoveries.
+//! - Never traverses symlinked subdirectories (`depth > 0`), preventing directory symlink cycles.
+//! - Records `PermissionDenied` (`EACCES`) and oversized candidate files explicitly instead of swallowing them.
 
+use std::collections::HashSet;
+use std::fmt;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use sentinel_core::cert_inspector::{
@@ -19,49 +27,179 @@ use zeroize::Zeroizing;
 
 pub const MAX_LOCAL_FILE_BYTES: u64 = 1_048_576; // 1 MiB cap per file
 pub const MAX_WALK_FILES: usize = 10_000;
+pub const MAX_RECORDED_SKIPPED_FILES: usize = 64;
+
+/// Strongly-typed classification of a discovered local cryptographic file or entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LocalAssetKind {
+    #[serde(rename = "x509-certificate")]
+    X509Certificate,
+    #[serde(rename = "x509-certificate-der")]
+    X509CertificateDer,
+    #[serde(rename = "private-key-metadata")]
+    PrivateKeyMetadata,
+    #[serde(rename = "ssh-public-key")]
+    SshPublicKey,
+    #[serde(rename = "ssh-known-hosts-entry")]
+    SshKnownHostsEntry,
+}
+
+impl LocalAssetKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            LocalAssetKind::X509Certificate => "x509-certificate",
+            LocalAssetKind::X509CertificateDer => "x509-certificate-der",
+            LocalAssetKind::PrivateKeyMetadata => "private-key-metadata",
+            LocalAssetKind::SshPublicKey => "ssh-public-key",
+            LocalAssetKind::SshKnownHostsEntry => "ssh-known-hosts-entry",
+        }
+    }
+
+    pub const fn is_private_key(self) -> bool {
+        matches!(self, LocalAssetKind::PrivateKeyMetadata)
+    }
+}
+
+impl fmt::Display for LocalAssetKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocalAssetDiscovery {
     pub path: String,
-    pub asset_kind: String,
+    pub asset_kind: LocalAssetKind,
     pub key_info: PublicKeyInventory,
 }
 
-/// Recursively inspects `root` in read-only mode without following symlinks or device nodes.
-pub fn scan_local_path(root: &Path) -> Vec<LocalAssetDiscovery> {
-    let mut out = Vec::new();
-    let mut visited = 0usize;
-    walk_dir_bounded(root, &mut visited, &mut out);
-    out
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalSkipReason {
+    PermissionDenied,
+    OversizedFile,
+    SymlinkDirectorySkipped,
 }
 
-fn walk_dir_bounded(path: &Path, visited: &mut usize, out: &mut Vec<LocalAssetDiscovery>) {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkippedLocalFile {
+    pub path: String,
+    pub reason: LocalSkipReason,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LocalScanBatch {
+    pub discoveries: Vec<LocalAssetDiscovery>,
+    pub skipped: Vec<SkippedLocalFile>,
+    pub permission_denied_count: usize,
+}
+
+/// Backwards-compatible helper returning discovered assets for `root`.
+pub fn scan_local_path(root: &Path) -> Vec<LocalAssetDiscovery> {
+    scan_local_path_detailed(root).discoveries
+}
+
+/// Recursively inspects `root` in read-only mode, returning both discoveries and skipped-file diagnostics.
+pub fn scan_local_path_detailed(root: &Path) -> LocalScanBatch {
+    let mut batch = LocalScanBatch::default();
+    let mut visited_count = 0usize;
+    let mut seen_canon_files: HashSet<PathBuf> = HashSet::new();
+    walk_dir_bounded(
+        root,
+        0,
+        &mut visited_count,
+        &mut seen_canon_files,
+        &mut batch,
+    );
+    batch
+}
+
+fn record_skip(batch: &mut LocalScanBatch, path: &Path, reason: LocalSkipReason) {
+    if reason == LocalSkipReason::PermissionDenied {
+        batch.permission_denied_count += 1;
+    }
+    if batch.skipped.len() < MAX_RECORDED_SKIPPED_FILES {
+        batch.skipped.push(SkippedLocalFile {
+            path: path.display().to_string(),
+            reason,
+        });
+    }
+}
+
+fn walk_dir_bounded(
+    path: &Path,
+    depth: usize,
+    visited: &mut usize,
+    seen_canon_files: &mut HashSet<PathBuf>,
+    batch: &mut LocalScanBatch,
+) {
     if *visited >= MAX_WALK_FILES || is_excluded_os_path(path) {
         return;
     }
 
-    let meta = match fs::symlink_metadata(path) {
+    let sym_meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
-        Err(_) => return,
+        Err(e) => {
+            if e.kind() == ErrorKind::PermissionDenied {
+                record_skip(batch, path, LocalSkipReason::PermissionDenied);
+            }
+            return;
+        }
     };
 
-    // Never follow symlinks / Windows junctions
-    if meta.file_type().is_symlink() {
-        return;
-    }
+    // Handle symlinks safely:
+    // - At `depth == 0` (explicit operator `--local` target), allow resolving to a real directory or file.
+    // - At `depth > 0`, NEVER follow directory symlinks (prevents cycles), while allowing symlinked
+    //   regular candidate files (e.g., `/etc/pki/tls/certs/ca-bundle.crt`) deduplicated by canonical path.
+    let (effective_path, meta) = if sym_meta.file_type().is_symlink() {
+        let Ok(canon) = fs::canonicalize(path) else {
+            return;
+        };
+        if is_excluded_os_path(&canon) {
+            return;
+        }
+        let Ok(target_meta) = fs::symlink_metadata(&canon) else {
+            return;
+        };
+        if target_meta.is_dir() && depth > 0 {
+            record_skip(batch, path, LocalSkipReason::SymlinkDirectorySkipped);
+            return;
+        }
+        (canon, target_meta)
+    } else {
+        (path.to_path_buf(), sym_meta)
+    };
 
     if meta.is_file() {
-        *visited += 1;
-        if meta.len() > 0 && meta.len() <= MAX_LOCAL_FILE_BYTES && is_candidate_crypto_file(path) {
-            inspect_single_file(path, out);
+        if !is_candidate_crypto_file(path) && !is_candidate_crypto_file(&effective_path) {
+            return;
         }
+        let canon_key =
+            fs::canonicalize(&effective_path).unwrap_or_else(|_| effective_path.clone());
+        if !seen_canon_files.insert(canon_key) {
+            return;
+        }
+        *visited += 1;
+        if meta.len() == 0 {
+            return;
+        }
+        if meta.len() > MAX_LOCAL_FILE_BYTES {
+            record_skip(batch, path, LocalSkipReason::OversizedFile);
+            return;
+        }
+        inspect_single_file(path, &effective_path, batch);
         return;
     }
 
     if meta.is_dir() {
-        let entries = match fs::read_dir(path) {
+        let entries = match fs::read_dir(&effective_path) {
             Ok(e) => e,
-            Err(_) => return,
+            Err(e) => {
+                if e.kind() == ErrorKind::PermissionDenied {
+                    record_skip(batch, path, LocalSkipReason::PermissionDenied);
+                }
+                return;
+            }
         };
         let mut sorted: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|d| d.path())).collect();
         sorted.sort();
@@ -69,7 +207,7 @@ fn walk_dir_bounded(path: &Path, visited: &mut usize, out: &mut Vec<LocalAssetDi
             if *visited >= MAX_WALK_FILES {
                 break;
             }
-            walk_dir_bounded(&child, visited, out);
+            walk_dir_bounded(&child, depth + 1, visited, seen_canon_files, batch);
         }
     }
 }
@@ -124,7 +262,14 @@ fn is_candidate_crypto_file(path: &Path) -> bool {
         || fname.starts_with("ssh_host_")
 }
 
-fn open_nofollow_bounded(path: &Path) -> Option<Zeroizing<Vec<u8>>> {
+enum OpenOutcome {
+    Bytes(Zeroizing<Vec<u8>>),
+    PermissionDenied,
+    Oversized,
+    OtherError,
+}
+
+fn open_nofollow_bounded(canonical_file: &Path) -> OpenOutcome {
     let mut opts = fs::OpenOptions::new();
     opts.read(true);
 
@@ -134,53 +279,74 @@ fn open_nofollow_bounded(path: &Path) -> Option<Zeroizing<Vec<u8>>> {
         opts.custom_flags(libc::O_NOFOLLOW);
     }
 
-    let file: File = opts.open(path).ok()?;
+    let file: File = match opts.open(canonical_file) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => return OpenOutcome::PermissionDenied,
+        Err(_) => return OpenOutcome::OtherError,
+    };
     let mut buf = Zeroizing::new(Vec::new());
-    file.take(MAX_LOCAL_FILE_BYTES + 1)
+    if file
+        .take(MAX_LOCAL_FILE_BYTES + 1)
         .read_to_end(&mut buf)
-        .ok()?;
-    if buf.len() as u64 > MAX_LOCAL_FILE_BYTES {
-        return None;
+        .is_err()
+    {
+        return OpenOutcome::OtherError;
     }
-    Some(buf)
+    if buf.len() as u64 > MAX_LOCAL_FILE_BYTES {
+        return OpenOutcome::Oversized;
+    }
+    OpenOutcome::Bytes(buf)
 }
 
-fn inspect_single_file(path: &Path, out: &mut Vec<LocalAssetDiscovery>) {
-    let raw = match open_nofollow_bounded(path) {
-        Some(b) => b,
-        None => return,
+fn inspect_single_file(display_path: &Path, open_path: &Path, batch: &mut LocalScanBatch) {
+    let raw = match open_nofollow_bounded(open_path) {
+        OpenOutcome::Bytes(b) => b,
+        OpenOutcome::PermissionDenied => {
+            record_skip(batch, display_path, LocalSkipReason::PermissionDenied);
+            return;
+        }
+        OpenOutcome::Oversized => {
+            record_skip(batch, display_path, LocalSkipReason::OversizedFile);
+            return;
+        }
+        OpenOutcome::OtherError => return,
     };
-    let display = path.display().to_string();
+    let display = display_path.display().to_string();
+    let mut matched_pem = false;
 
-    // 1. Check PEM X.509 certificates
+    // 1. Check PEM X.509 certificates (do NOT return early so combined cert+key PEM bundles also inspect the key!)
     if raw.windows(17).any(|w| w == b"BEGIN CERTIFICATE") {
         if let Ok(certs) = inspect_pem_certificates(&raw) {
+            matched_pem = true;
             for info in certs {
-                out.push(LocalAssetDiscovery {
+                batch.discoveries.push(LocalAssetDiscovery {
                     path: display.clone(),
-                    asset_kind: "x509-certificate".to_string(),
+                    asset_kind: LocalAssetKind::X509Certificate,
                     key_info: info,
                 });
             }
-            return;
         }
     }
 
     // 2. Check private keys inside Zeroizing buffer (extracts only public header/algorithm metadata)
     if raw.windows(11).any(|w| w == b"PRIVATE KEY") {
-        if let Some(info) = inspect_private_key_header_zeroized(raw) {
-            out.push(LocalAssetDiscovery {
-                path: display,
-                asset_kind: "private-key-metadata".to_string(),
+        if let Some(info) = inspect_private_key_header_zeroized(raw.clone()) {
+            matched_pem = true;
+            batch.discoveries.push(LocalAssetDiscovery {
+                path: display.clone(),
+                asset_kind: LocalAssetKind::PrivateKeyMetadata,
                 key_info: info,
             });
         }
+    }
+
+    if matched_pem {
         return;
     }
 
     // 3. Check OpenSSH public keys (`authorized_keys`, `*.pub`, `known_hosts`)
     if let Ok(text) = core::str::from_utf8(&raw) {
-        let is_known_hosts = path
+        let is_known_hosts = display_path
             .file_name()
             .and_then(|n| n.to_str())
             .map(|n| n.eq_ignore_ascii_case("known_hosts"))
@@ -194,12 +360,12 @@ fn inspect_single_file(path: &Path, out: &mut Vec<LocalAssetDiscovery>) {
         for (line_no, line) in text.lines().enumerate() {
             if let Ok(info) = inspect_openssh_public_key_line_with_context(line, ctx) {
                 matched_ssh = true;
-                out.push(LocalAssetDiscovery {
+                batch.discoveries.push(LocalAssetDiscovery {
                     path: format!("{display}:{}", line_no + 1),
                     asset_kind: if is_known_hosts {
-                        "ssh-known-hosts-entry".to_string()
+                        LocalAssetKind::SshKnownHostsEntry
                     } else {
-                        "ssh-public-key".to_string()
+                        LocalAssetKind::SshPublicKey
                     },
                     key_info: info,
                 });
@@ -210,11 +376,17 @@ fn inspect_single_file(path: &Path, out: &mut Vec<LocalAssetDiscovery>) {
         }
     }
 
-    // 4. Fallback: DER-encoded X.509 certificate (`.der` / `.cer` / `.crt`)
+    // 4. Fallback: DER-encoded X.509 certificate vs binary PKCS#1 DER key
     if let Ok(info) = inspect_der_certificate(&raw) {
-        out.push(LocalAssetDiscovery {
+        batch.discoveries.push(LocalAssetDiscovery {
             path: display,
-            asset_kind: "x509-certificate-der".to_string(),
+            asset_kind: LocalAssetKind::X509CertificateDer,
+            key_info: info,
+        });
+    } else if let Some(info) = inspect_private_key_header_zeroized(raw) {
+        batch.discoveries.push(LocalAssetDiscovery {
+            path: display,
+            asset_kind: LocalAssetKind::PrivateKeyMetadata,
             key_info: info,
         });
     }
