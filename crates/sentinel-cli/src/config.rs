@@ -1,13 +1,18 @@
 // Copyright (C) 2026 Cipher Sentinel Contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! TOML configuration file loader and CLI flag merger.
+//! TOML configuration file loader, `--targets-file` reader, bounded CIDR expander, and CLI flag merger.
 
 use std::fs;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 
 use sentinel_rules::Severity;
 use sentinel_scanner::engine::ScanJobConfig;
+use sentinel_verified::cidr::{
+    expand_ipv4_cidr_bounded, expand_ipv6_cidr_bounded, CidrError, DEFAULT_MAX_EXPANDED_HOSTS,
+    HARD_MAX_EXPANDED_HOSTS,
+};
 use serde::Deserialize;
 
 use crate::cli::{CliFailOnSeverity, CliOutputFormat, CliScanMode, ScanArgs};
@@ -17,6 +22,8 @@ use crate::error::CliError;
 pub struct TomlFileConfig {
     pub mode: Option<CliScanMode>,
     pub targets: Option<Vec<String>>,
+    pub targets_file: Option<PathBuf>,
+    pub max_hosts: Option<usize>,
     pub local_paths: Option<Vec<PathBuf>>,
     pub max_rps: Option<u32>,
     pub timeout_ms: Option<u64>,
@@ -50,11 +57,29 @@ pub fn resolve_scan_plan(args: ScanArgs) -> Result<ResolvedScanPlan, CliError> {
         None => TomlFileConfig::default(),
     };
 
-    let targets = if !args.target.is_empty() {
-        args.target
-    } else {
-        file_cfg.targets.unwrap_or_default()
-    };
+    let max_hosts = args
+        .max_hosts
+        .or(file_cfg.max_hosts)
+        .unwrap_or(DEFAULT_MAX_EXPANDED_HOSTS);
+    if max_hosts == 0 || max_hosts > HARD_MAX_EXPANDED_HOSTS {
+        return Err(CliError::Usage(format!(
+            "Error: `--max-hosts` must be between 1 and {HARD_MAX_EXPANDED_HOSTS} (got {max_hosts})."
+        )));
+    }
+
+    let mut raw_specs: Vec<String> = Vec::new();
+    if !args.target.is_empty() {
+        raw_specs.extend(args.target);
+    } else if let Some(cfg_targets) = file_cfg.targets {
+        raw_specs.extend(cfg_targets);
+    }
+
+    if let Some(tf_path) = args.targets_file.or(file_cfg.targets_file) {
+        let tf_entries = load_targets_file(&tf_path)?;
+        raw_specs.extend(tf_entries);
+    }
+
+    let targets = expand_target_specs(&raw_specs, max_hosts)?;
 
     let local_paths = if !args.local.is_empty() {
         args.local
@@ -64,7 +89,8 @@ pub fn resolve_scan_plan(args: ScanArgs) -> Result<ResolvedScanPlan, CliError> {
 
     if targets.is_empty() && local_paths.is_empty() {
         return Err(CliError::Usage(
-            "Error: provide at least one `--target <host:port>` or `--local <path>`.".to_string(),
+            "Error: provide at least one `--target <host:port>`, `--targets-file <path>`, or `--local <path>`."
+                .to_string(),
         ));
     }
 
@@ -101,4 +127,136 @@ pub fn resolve_scan_plan(args: ScanArgs) -> Result<ResolvedScanPlan, CliError> {
         output: args.output,
         fail_on,
     })
+}
+
+fn load_targets_file(path: &Path) -> Result<Vec<String>, CliError> {
+    const MAX_TARGETS_FILE_BYTES: u64 = 1_048_576; // 1 MiB safety cap
+    let meta = fs::metadata(path).map_err(|e| {
+        CliError::Usage(format!(
+            "Error reading `--targets-file` {}: {e}",
+            path.display()
+        ))
+    })?;
+    if meta.len() > MAX_TARGETS_FILE_BYTES {
+        return Err(CliError::Usage(format!(
+            "Error: `--targets-file` {} exceeds 1 MiB limit ({} bytes).",
+            path.display(),
+            meta.len()
+        )));
+    }
+    let content = fs::read_to_string(path).map_err(|e| {
+        CliError::Usage(format!(
+            "Error reading `--targets-file` {}: {e}",
+            path.display()
+        ))
+    })?;
+
+    let mut specs = Vec::new();
+    for raw_line in content.lines() {
+        let without_comment = raw_line.split('#').next().unwrap_or("").trim();
+        if !without_comment.is_empty() {
+            specs.push(without_comment.to_string());
+        }
+    }
+    Ok(specs)
+}
+
+fn expand_target_specs(specs: &[String], max_hosts: usize) -> Result<Vec<String>, CliError> {
+    let mut expanded = Vec::new();
+
+    for spec in specs {
+        let trimmed = spec.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let (scheme_prefix, rest) = if let Some(r) = trimmed.strip_prefix("ssh://") {
+            ("ssh://", r)
+        } else if let Some(r) = trimmed.strip_prefix("tls://") {
+            ("tls://", r)
+        } else {
+            ("", trimmed)
+        };
+
+        if let Some(slash_idx) = rest.find('/') {
+            let addr_part = &rest[..slash_idx];
+            let after_slash = &rest[slash_idx + 1..];
+
+            let (prefix_str, port_opt) = if let Some((p, port_s)) = after_slash.split_once(':') {
+                let port: u16 = port_s.parse().map_err(|_| {
+                    CliError::Usage(format!(
+                        "Error: invalid port `:{port_s}` on CIDR target `{spec}`."
+                    ))
+                })?;
+                (p, Some(port))
+            } else {
+                (after_slash, None)
+            };
+
+            let prefix_len: u8 = prefix_str.parse().map_err(|_| {
+                CliError::Usage(format!(
+                    "Error: invalid CIDR prefix length `/{prefix_str}` in target `{spec}`."
+                ))
+            })?;
+
+            let remaining_budget = max_hosts.saturating_sub(expanded.len());
+            if remaining_budget == 0 {
+                return Err(CliError::Usage(format!(
+                    "Error: target list exceeds `--max-hosts {max_hosts}` ceiling (hard max {HARD_MAX_EXPANDED_HOSTS}). Pass `--max-hosts <N>` up to {HARD_MAX_EXPANDED_HOSTS} or split your scan."
+                )));
+            }
+
+            let unbracketed = addr_part
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .unwrap_or(addr_part);
+
+            if let Ok(v4) = unbracketed.parse::<Ipv4Addr>() {
+                let ips = expand_ipv4_cidr_bounded(v4, prefix_len, remaining_budget)
+                    .map_err(|e| format_cidr_error(spec, e, max_hosts))?;
+                for ip in ips {
+                    match port_opt {
+                        Some(port) => expanded.push(format!("{scheme_prefix}{ip}:{port}")),
+                        None => expanded.push(format!("{scheme_prefix}{ip}")),
+                    }
+                }
+            } else if let Ok(v6) = unbracketed.parse::<Ipv6Addr>() {
+                let ips = expand_ipv6_cidr_bounded(v6, prefix_len, remaining_budget)
+                    .map_err(|e| format_cidr_error(spec, e, max_hosts))?;
+                for ip in ips {
+                    match port_opt {
+                        Some(port) => expanded.push(format!("{scheme_prefix}[{ip}]:{port}")),
+                        None => expanded.push(format!("{scheme_prefix}{ip}")),
+                    }
+                }
+            } else {
+                return Err(CliError::Usage(format!(
+                    "Error: invalid IPv4/IPv6 base address `{addr_part}` in CIDR target `{spec}`."
+                )));
+            }
+        } else {
+            if expanded.len() >= max_hosts {
+                return Err(CliError::Usage(format!(
+                    "Error: target list exceeds `--max-hosts {max_hosts}` ceiling (hard max {HARD_MAX_EXPANDED_HOSTS})."
+                )));
+            }
+            expanded.push(trimmed.to_string());
+        }
+    }
+
+    Ok(expanded)
+}
+
+fn format_cidr_error(spec: &str, err: CidrError, max_hosts: usize) -> CliError {
+    match err {
+        CidrError::InvalidPrefixLen {
+            prefix_len,
+            max_prefix,
+        } => CliError::Usage(format!(
+            "Error: invalid CIDR prefix `/{prefix_len}` in `{spec}` (must be 0..={max_prefix})."
+        )),
+        CidrError::LimitExceeded { .. } => CliError::Usage(format!(
+            "Error: CIDR `{spec}` exceeds `--max-hosts {max_hosts}` host ceiling (hard max {HARD_MAX_EXPANDED_HOSTS}). Pass `--max-hosts <N>` (up to {HARD_MAX_EXPANDED_HOSTS}) or scan smaller subnets (e.g. `/24` or `/120`)."
+        )),
+    }
 }

@@ -59,9 +59,17 @@ pub struct ScanArgs {
     #[arg(long, short = 'c')]
     pub config: Option<PathBuf>,
 
-    /// Network target(s) (`host:port`, `host`, or `ssh://host[:port]`, repeatable)
+    /// Network target(s) (`host:port`, `host`, CIDR `10.0.0.0/24[:port]`, `[ipv6]/120[:port]`, or `ssh://...`, repeatable)
     #[arg(long, short = 't')]
     pub target: Vec<String>,
+
+    /// Path to newline-delimited targets file (supports `#` comments, blank lines, hostnames, IPv4/IPv6, and bounded CIDRs)
+    #[arg(long, short = 'T')]
+    pub targets_file: Option<PathBuf>,
+
+    /// Maximum total expanded network hosts permitted across `--target` / `--targets-file` (1..=4096, default 256)
+    #[arg(long)]
+    pub max_hosts: Option<usize>,
 
     /// Local filesystem path(s) to scan in read-only mode (repeatable)
     #[arg(long, short = 'l')]
