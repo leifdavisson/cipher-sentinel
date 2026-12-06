@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+- **Terminal report no longer passes escape sequences from scanned servers:** SSH banners, certificate subjects and issuers, SAN entries and local file names were written to the terminal as received, so a hostile server could clear the screen, recolour or rewrite earlier lines (for example print a fake `ALL-CLEAR`), retitle the window or use OSC 52 to write the clipboard. `render_terminal_report` now replaces every control character except newline and tab, `DEL`, C1 controls and Unicode bidi override/isolate characters with visible escapes (`\x1b`, `\u{202e}`); see `sentinel_output::terminal::neutralize_terminal_controls`. JSON, SARIF, CBOM and HTML output were already escaped.
+
 ## [0.1.0-beta.1] - 2026-12-05
 
 ### Added

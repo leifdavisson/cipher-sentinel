@@ -5,7 +5,41 @@ use std::fmt::Write;
 
 use sentinel_scanner::engine::ScanReport;
 
+/// Renders the plain-text report for a terminal.
+///
+/// Much of the text comes from the scanned servers or files (SSH banners, certificate subjects,
+/// SAN entries, file names). Before the report is returned, every control character except
+/// newline and tab, and every bidirectional-override character, is replaced with a visible
+/// escape (for example `\x1b`), so a hostile server cannot send terminal escape sequences
+/// (retitle the window, clear the screen, rewrite earlier lines, or OSC 52 clipboard writes).
 pub fn render_terminal_report(report: &ScanReport) -> String {
+    neutralize_terminal_controls(&render_terminal_report_raw(report))
+}
+
+/// Replaces C0/C1 control characters (except `\n` and `\t`), `DEL`, and Unicode bidi
+/// embedding/override/isolate characters with visible `\xNN` / `\u{NNNN}` escapes.
+pub fn neutralize_terminal_controls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\n' | '\t' => out.push(ch),
+            '\u{00}'..='\u{1f}' | '\u{7f}' => {
+                let _ = write!(out, "\\x{:02x}", u32::from(ch));
+            }
+            '\u{80}'..='\u{9f}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => {
+                let _ = write!(out, "\\u{{{:04x}}}", u32::from(ch));
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn render_terminal_report_raw(report: &ScanReport) -> String {
     let mut out = String::with_capacity(4096);
     let _ = writeln!(
         out,
@@ -159,4 +193,56 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
     }
 
     out
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use super::*;
+    use chrono::Utc;
+    use sentinel_core::ssh_prober::SshProbeSummary;
+    use sentinel_scanner::engine::TargetScanOutcome;
+
+    #[test]
+    fn server_supplied_escape_sequences_are_shown_not_executed() {
+        let hostile_banner =
+            "SSH-2.0-x\u{1b}]0;owned\u{07}\u{1b}[2J\rfake\u{9b}31m\u{202e}txt.exe\u{7f}";
+        let report = ScanReport {
+            scanned_at: Utc::now(),
+            mode: "fast".to_string(),
+            target_outcomes: vec![TargetScanOutcome {
+                target: "ssh://10.0.0.7:22".to_string(),
+                resolved_ip: Some("10.0.0.7".to_string()),
+                answered_addr: Some("10.0.0.7:22".to_string()),
+                connections_used: 1,
+                max_connection_budget: 10,
+                tls_probes: Vec::new(),
+                ssh_probe: Some(SshProbeSummary {
+                    server_banner: hostile_banner.to_string(),
+                    supports_mlkem768x25519: false,
+                    supports_sntrup761x25519: false,
+                    supports_ed25519_hostkey: true,
+                    offers_legacy_ssh_rsa: false,
+                    offers_legacy_dsa_or_sha1_kex: false,
+                    kex_algorithms: Vec::new(),
+                    host_key_algorithms: Vec::new(),
+                }),
+                skipped_or_error: None,
+            }],
+            local_discoveries: Vec::new(),
+            local_skipped: Vec::new(),
+            local_permission_denied_count: 0,
+            findings: Vec::new(),
+        };
+
+        let text = render_terminal_report(&report);
+        for bad in ['\u{1b}', '\u{07}', '\r', '\u{9b}', '\u{202e}', '\u{7f}'] {
+            assert!(!text.contains(bad), "raw {bad:?} reached the terminal");
+        }
+        assert!(text.contains(
+            "SSH-2.0-x\\x1b]0;owned\\x07\\x1b[2J\\x0dfake\\u{009b}31m\\u{202e}txt.exe\\x7f"
+        ));
+        // Layout characters survive.
+        assert!(text.contains('\n'));
+        assert_eq!(neutralize_terminal_controls("a\tb\nc"), "a\tb\nc");
+    }
 }
