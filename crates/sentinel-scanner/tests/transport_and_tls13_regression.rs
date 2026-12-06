@@ -715,3 +715,258 @@ fn tls13_certificate_hitting_read_deadline_reports_incomplete_not_empty() {
         "missing read deadline context in: {note}"
     );
 }
+
+#[test]
+fn tls13_hello_retry_request_p256_completes_on_single_connection_and_decrypts_cert() {
+    use p256::ecdh::EphemeralSecret as P256EphemeralSecret;
+    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::PublicKey as P256PublicKey;
+    use sentinel_verified::tls_wire::{GROUP_SECP256R1, HELLO_RETRY_REQUEST_RANDOM};
+
+    let Some(ip) = detect_local_private_ip() else {
+        return;
+    };
+    let listener = TcpListener::bind(SocketAddr::new(ip, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cert_der = build_synthetic_x509_der_rsa2048();
+
+    thread::spawn(move || {
+        // Accept ONLY ONE TCP connection — HRR retry MUST occur on the same socket!
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+
+        // 1. Read ClientHello1
+        let mut hdr1 = [0u8; 5];
+        if stream.read_exact(&mut hdr1).is_err() {
+            return;
+        }
+        let len1 = u16::from_be_bytes([hdr1[3], hdr1[4]]) as usize;
+        let mut ch1_hs = vec![0u8; len1];
+        if stream.read_exact(&mut ch1_hs).is_err() {
+            return;
+        }
+        // Extract legacy_session_id from ClientHello1 body (`ch1_hs[4..]`)
+        let sid_len = ch1_hs[4 + 34] as usize;
+        let sid = ch1_hs[4 + 35..4 + 35 + sid_len].to_vec();
+
+        // 2. Build & send HelloRetryRequest asking for secp256r1 (0x0017) + cookie (0x002C)
+        let cookie_val = b"fips-p256-hrr-cookie";
+        let mut hrr_exts = Vec::new();
+        // supported_versions = 0x0304
+        hrr_exts.extend_from_slice(&[0x00, 0x2B, 0x00, 0x02, 0x03, 0x04]);
+        // cookie (0x002C): ext_len = 2 + cookie_len, inner u16 cookie_len + bytes
+        let cookie_ext_len = (2 + cookie_val.len()) as u16;
+        hrr_exts.extend_from_slice(&0x002C_u16.to_be_bytes());
+        hrr_exts.extend_from_slice(&cookie_ext_len.to_be_bytes());
+        hrr_exts.extend_from_slice(&(cookie_val.len() as u16).to_be_bytes());
+        hrr_exts.extend_from_slice(cookie_val);
+        // key_share (0x0033) HRR format: 2-byte selected_group = 0x0017 (secp256r1)
+        hrr_exts.extend_from_slice(&[0x00, 0x33, 0x00, 0x02]);
+        hrr_exts.extend_from_slice(&GROUP_SECP256R1.to_be_bytes());
+
+        let mut hrr_body = Vec::new();
+        hrr_body.extend_from_slice(&[0x03, 0x03]);
+        hrr_body.extend_from_slice(&HELLO_RETRY_REQUEST_RANDOM);
+        hrr_body.push(sid.len() as u8);
+        hrr_body.extend_from_slice(&sid);
+        hrr_body.extend_from_slice(&0x1301_u16.to_be_bytes());
+        hrr_body.push(0x00);
+        hrr_body.extend_from_slice(&(hrr_exts.len() as u16).to_be_bytes());
+        hrr_body.extend_from_slice(&hrr_exts);
+
+        let mut hrr_hs = vec![0x02];
+        let hrr_blen = hrr_body.len();
+        hrr_hs.extend_from_slice(&[
+            ((hrr_blen >> 16) & 0xFF) as u8,
+            ((hrr_blen >> 8) & 0xFF) as u8,
+            (hrr_blen & 0xFF) as u8,
+        ]);
+        hrr_hs.extend_from_slice(&hrr_body);
+
+        let mut hrr_wire = vec![0x16, 0x03, 0x03];
+        hrr_wire.extend_from_slice(&(hrr_hs.len() as u16).to_be_bytes());
+        hrr_wire.extend_from_slice(&hrr_hs);
+        // Include middlebox compatibility ChangeCipherSpec record
+        hrr_wire.extend_from_slice(&[0x14, 0x03, 0x03, 0x00, 0x01, 0x01]);
+        if stream.write_all(&hrr_wire).is_err() || stream.flush().is_err() {
+            return;
+        }
+
+        // 3. Read ClientHello2 on the SAME stream (skipping optional client middlebox CCS 0x14)
+        let ch2_hs = loop {
+            let mut hdr2 = [0u8; 5];
+            if stream.read_exact(&mut hdr2).is_err() {
+                return;
+            }
+            let rlen2 = u16::from_be_bytes([hdr2[3], hdr2[4]]) as usize;
+            let mut payload2 = vec![0u8; rlen2];
+            if stream.read_exact(&mut payload2).is_err() {
+                return;
+            }
+            if hdr2[0] == 0x16 {
+                break payload2;
+            }
+        };
+
+        // Verify ClientHello2 echoed our cookie AND provided a 65-byte P-256 key_share!
+        assert!(
+            ch2_hs.windows(cookie_val.len()).any(|w| w == cookie_val),
+            "ClientHello2 did not echo HRR cookie"
+        );
+        let Some(client_p256_bytes) = extract_group_share_from_ch(&ch2_hs, GROUP_SECP256R1) else {
+            return;
+        };
+        let Ok(client_p256_pub) = P256PublicKey::from_sec1_bytes(&client_p256_bytes) else {
+            return;
+        };
+
+        // 4. Generate server P-256 ephemeral keypair & ECDH shared secret
+        let server_sk = P256EphemeralSecret::random(&mut OsRng);
+        let server_pk_sec1 = P256PublicKey::from(&server_sk)
+            .to_encoded_point(false)
+            .as_bytes()
+            .to_vec();
+        let shared_secret = server_sk.diffie_hellman(&client_p256_pub);
+
+        // 5. Build ServerHello2
+        let mut sh2_exts = Vec::new();
+        sh2_exts.extend_from_slice(&[0x00, 0x2B, 0x00, 0x02, 0x03, 0x04]);
+        let ks2_len = (4 + server_pk_sec1.len()) as u16;
+        sh2_exts.extend_from_slice(&0x0033_u16.to_be_bytes());
+        sh2_exts.extend_from_slice(&ks2_len.to_be_bytes());
+        sh2_exts.extend_from_slice(&GROUP_SECP256R1.to_be_bytes());
+        sh2_exts.extend_from_slice(&(server_pk_sec1.len() as u16).to_be_bytes());
+        sh2_exts.extend_from_slice(&server_pk_sec1);
+
+        let mut sh2_body = Vec::new();
+        sh2_body.extend_from_slice(&[0x03, 0x03]);
+        sh2_body.extend_from_slice(&[0x77; 32]);
+        sh2_body.push(sid.len() as u8);
+        sh2_body.extend_from_slice(&sid);
+        sh2_body.extend_from_slice(&0x1301_u16.to_be_bytes());
+        sh2_body.push(0x00);
+        sh2_body.extend_from_slice(&(sh2_exts.len() as u16).to_be_bytes());
+        sh2_body.extend_from_slice(&sh2_exts);
+
+        let mut sh2_hs = vec![0x02];
+        let sh2_blen = sh2_body.len();
+        sh2_hs.extend_from_slice(&[
+            ((sh2_blen >> 16) & 0xFF) as u8,
+            ((sh2_blen >> 8) & 0xFF) as u8,
+            (sh2_blen & 0xFF) as u8,
+        ]);
+        sh2_hs.extend_from_slice(&sh2_body);
+
+        // 6. Compute RFC 8446 §4.4.1 synthetic `message_hash` transcript!
+        let ch1_hash = Sha256::digest(&ch1_hs);
+        let mut th = Sha256::new();
+        th.update([0xFE, 0x00, 0x00, 32]);
+        th.update(ch1_hash);
+        th.update(&hrr_hs);
+        th.update(&ch2_hs);
+        th.update(&sh2_hs);
+        let transcript_hash = th.finalize();
+
+        let zeros = [0u8; 32];
+        let (_, early_hkdf) = Hkdf::<Sha256>::extract(Some(&zeros), &zeros);
+        let empty_hash = Sha256::digest([]);
+        let derived = hkdf_expand_label_sha256(&early_hkdf, b"derived", &empty_hash, 32);
+        let (_, hs_hkdf) =
+            Hkdf::<Sha256>::extract(Some(&derived), shared_secret.raw_secret_bytes());
+        let s_hs_traffic =
+            hkdf_expand_label_sha256(&hs_hkdf, b"s hs traffic", &transcript_hash, 32);
+        let s_hkdf = Hkdf::<Sha256>::from_prk(&s_hs_traffic).unwrap();
+        let key = hkdf_expand_label_sha256(&s_hkdf, b"key", &[], 16);
+        let iv = hkdf_expand_label_sha256(&s_hkdf, b"iv", &[], 12);
+        let aead = Aes128Gcm::new_from_slice(&key).unwrap();
+
+        // EncryptedExtensions (0x08) + Certificate (0x0B)
+        let mut plain_hs = vec![0x08, 0x00, 0x00, 0x02, 0x00, 0x00];
+        let clen = cert_der.len();
+        let entry_len = 3 + clen + 2;
+        let msg_len = 1 + 3 + entry_len;
+        plain_hs.push(11);
+        plain_hs.extend_from_slice(&[
+            ((msg_len >> 16) & 0xFF) as u8,
+            ((msg_len >> 8) & 0xFF) as u8,
+            (msg_len & 0xFF) as u8,
+        ]);
+        plain_hs.push(0x00); // cert_request_context len = 0
+        plain_hs.extend_from_slice(&[
+            ((entry_len >> 16) & 0xFF) as u8,
+            ((entry_len >> 8) & 0xFF) as u8,
+            (entry_len & 0xFF) as u8,
+        ]);
+        plain_hs.extend_from_slice(&[
+            ((clen >> 16) & 0xFF) as u8,
+            ((clen >> 8) & 0xFF) as u8,
+            (clen & 0xFF) as u8,
+        ]);
+        plain_hs.extend_from_slice(&cert_der);
+        plain_hs.extend_from_slice(&[0x00, 0x00]); // cert entry extensions
+
+        let mut inner = plain_hs;
+        inner.push(0x16); // ContentType::Handshake
+        let clen_total = (inner.len() + 16) as u16;
+        let aad = [
+            0x17u8,
+            0x03,
+            0x03,
+            (clen_total >> 8) as u8,
+            (clen_total & 0xFF) as u8,
+        ];
+        let nonce_arr: [u8; 12] = iv.try_into().unwrap();
+        let tag = aead
+            .encrypt_in_place_detached(AesNonce::from_slice(&nonce_arr), &aad, &mut inner)
+            .unwrap();
+        inner.extend_from_slice(&tag);
+
+        let mut sh2_wire = vec![0x16, 0x03, 0x03];
+        sh2_wire.extend_from_slice(&(sh2_hs.len() as u16).to_be_bytes());
+        sh2_wire.extend_from_slice(&sh2_hs);
+        sh2_wire.extend_from_slice(&aad);
+        sh2_wire.extend_from_slice(&inner);
+        let _ = stream.write_all(&sh2_wire);
+        let _ = stream.flush();
+    });
+
+    let rules = RulesEngine::load_embedded().unwrap();
+    let mut limiter = RateLimiter::new(50);
+    let mut findings = Vec::new();
+    let raw_target = addr.to_string();
+    let addrs = [addr];
+
+    let outcome = scan_resolved_target_candidates(
+        &TargetScanRequest {
+            raw_target: &raw_target,
+            sni_host: Some("pqc-reassembly.internal"),
+            candidate_addrs: &addrs,
+            mode: ScanMode::Fast,
+            ip_policy: IpPolicy::AllowEnterprisePrivate,
+            force_ssh: false,
+            timeout: Duration::from_secs(3),
+            max_handshake_bytes: MAX_HANDSHAKE_BYTES,
+        },
+        &mut ScanRuntime {
+            limiter: &mut limiter,
+            epoch: Instant::now(),
+            rules: &rules,
+            findings: &mut findings,
+        },
+    );
+
+    assert_eq!(outcome.connections_used, 1);
+    assert_eq!(outcome.tls_probes.len(), 1);
+    let p = &outcome.tls_probes[0];
+    assert_eq!(p.negotiated_version, "TLS 1.3");
+    assert_eq!(p.negotiated_group.as_deref(), Some("secp256r1"));
+    assert_eq!(
+        p.cert_status,
+        CertCollectionStatus::Complete,
+        "expected Complete after HRR retry, got {:?}",
+        p.cert_status
+    );
+    assert_eq!(p.certificates.len(), 1);
+}

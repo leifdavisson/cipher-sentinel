@@ -42,6 +42,7 @@ pub struct ClientHelloSpec<'a> {
     pub supported_groups: &'a [u16],
     pub signature_algorithms: &'a [u16],
     pub key_shares: &'a [KeyShareOffer<'a>],
+    pub cookie: Option<&'a [u8]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +141,19 @@ pub fn build_client_hello_record(spec: &ClientHelloSpec<'_>) -> Result<Vec<u8>, 
         for &v in spec.supported_versions {
             exts.extend_from_slice(&v.to_be_bytes());
         }
+    }
+
+    // 0x002C: cookie (RFC 8446 §4.2.2 — echoed in ClientHello2 after HelloRetryRequest)
+    if let Some(cookie) = spec.cookie {
+        if cookie.is_empty() || cookie.len() + 2 > u16::MAX as usize {
+            return Err(WireError::PayloadTooLarge);
+        }
+        let cookie_len = cookie.len() as u16;
+        let ext_len = 2 + cookie_len;
+        exts.extend_from_slice(&0x002C_u16.to_be_bytes());
+        exts.extend_from_slice(&ext_len.to_be_bytes());
+        exts.extend_from_slice(&cookie_len.to_be_bytes());
+        exts.extend_from_slice(cookie);
     }
 
     // 0x0033: key_share (ClientHello format includes outer u16 client_shares length)
@@ -295,6 +309,7 @@ pub struct ParsedServerHello {
     pub is_hello_retry_request: bool,
     pub key_share_group: Option<u16>,
     pub key_share_bytes: Vec<u8>,
+    pub hrr_cookie: Option<Vec<u8>>,
 }
 
 /// Parses a `ServerHello` handshake body (starting right after the 4-byte `[0x02, len24]` header).
@@ -322,6 +337,7 @@ pub fn parse_server_hello_body(body: &[u8]) -> Result<ParsedServerHello, WireErr
     let mut negotiated_version = legacy_version;
     let mut key_share_group = None;
     let mut key_share_slice: &[u8] = &[];
+    let mut hrr_cookie_slice: Option<&[u8]> = None;
 
     if pos == body.len() {
         return Ok(ParsedServerHello {
@@ -330,6 +346,7 @@ pub fn parse_server_hello_body(body: &[u8]) -> Result<ParsedServerHello, WireErr
             is_hello_retry_request: is_hrr,
             key_share_group,
             key_share_bytes: Vec::new(),
+            hrr_cookie: None,
         });
     }
 
@@ -356,6 +373,15 @@ pub fn parse_server_hello_body(body: &[u8]) -> Result<ParsedServerHello, WireErr
                 // supported_versions (ServerHello: 2 bytes selected_version)
                 if ext_data.len() == 2 {
                     negotiated_version = u16::from_be_bytes([ext_data[0], ext_data[1]]);
+                }
+            }
+            0x002C => {
+                // cookie (RFC 8446 §4.2.2): u16 cookie_len + cookie<1..2^16-1>
+                if ext_data.len() >= 3 {
+                    let clen = u16::from_be_bytes([ext_data[0], ext_data[1]]) as usize;
+                    if clen > 0 && 2 + clen == ext_data.len() {
+                        hrr_cookie_slice = Some(&ext_data[2..]);
+                    }
                 }
             }
             0x0033 => {
@@ -386,6 +412,7 @@ pub fn parse_server_hello_body(body: &[u8]) -> Result<ParsedServerHello, WireErr
         is_hello_retry_request: is_hrr,
         key_share_group,
         key_share_bytes: key_share_slice.to_vec(),
+        hrr_cookie: hrr_cookie_slice.map(|s| s.to_vec()),
     })
 }
 
@@ -591,6 +618,7 @@ mod tests {
             supported_groups: &[GROUP_X25519_MLKEM768, GROUP_X25519],
             signature_algorithms: &[0x0403, 0x0804],
             key_shares: &offers,
+            cookie: None,
         };
         let rec = build_client_hello_record(&spec).unwrap();
         assert_eq!(rec[0], 0x16);
@@ -720,6 +748,7 @@ mod kani_proofs {
             supported_groups: &[GROUP_X25519],
             signature_algorithms: &[0x0403],
             key_shares: &offers,
+            cookie: None,
         };
         let rec = build_client_hello_record(&spec).unwrap();
         assert_eq!(rec[0], 0x16);

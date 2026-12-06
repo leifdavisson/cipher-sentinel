@@ -44,7 +44,9 @@ fn ssh_rfc4253_pre_banner_lines_across_tcp_writes_do_not_break_early() {
             let _ = stream.set_nodelay(true);
             // Write 1: Pre-banner warning line followed by bytes that look like a 1-byte length frame
             // if a naive reader splits on the very first `\n` instead of waiting for `SSH-`!
-            let _ = stream.write_all(b"Authorized Network Management Access Only\r\n\x00\x00\x00\x01\x00\r\n");
+            let _ = stream.write_all(
+                b"Authorized Network Management Access Only\r\n\x00\x00\x00\x01\x00\r\n",
+            );
             let _ = stream.flush();
             thread::sleep(Duration::from_millis(25));
 
@@ -70,10 +72,9 @@ fn ssh_rfc4253_pre_banner_lines_across_tcp_writes_do_not_break_early() {
     };
     let report = execute_scan(&cfg).unwrap();
     assert_eq!(report.target_outcomes.len(), 1);
-    let ssh = report.target_outcomes[0]
-        .ssh_probe
-        .as_ref()
-        .expect("SSH probe must wait past RFC 4253 pre-banner lines until SSH-2.0 + KEXINIT arrives");
+    let ssh = report.target_outcomes[0].ssh_probe.as_ref().expect(
+        "SSH probe must wait past RFC 4253 pre-banner lines until SSH-2.0 + KEXINIT arrives",
+    );
     assert_eq!(ssh.server_banner, "SSH-2.0-Cisco_IOS_XE_Lab");
 }
 

@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Pure-Rust TLS 1.3 `server_handshake_traffic_secret` derivation and `Certificate` record
-//! decryption (`X25519` + `X25519MLKEM768` per RFC 8446 §7.1 & RFC 10024).
+//! decryption (`X25519`, `secp256r1`, and `X25519MLKEM768` per RFC 8446 §4.1.4, §4.4.1, §7.1 & RFC 10024).
 //!
-//! SPRINT 1 RESILIENCE DESIGN:
-//! If a target negotiates an unimplemented TLS 1.3 extension (e.g., `HelloRetryRequest`,
-//! RFC 8879 `compress_certificate` `0x001B`, or CCM cipher suites), `Tls13HandshakeDecryptor`
+//! RESILIENCE DESIGN:
+//! If a target negotiates an unimplemented TLS 1.3 extension (e.g., RFC 8879
+//! `compress_certificate` `0x001B` or CCM cipher suites), `Tls13HandshakeDecryptor`
 //! never fails the probe: it returns `Tls13CertOutcome::StubPending` with the exact diagnostic
 //! reason while preserving all cleartext `ServerHello` PQC group and cipher findings.
 
@@ -16,10 +16,13 @@ use chacha20poly1305::{ChaCha20Poly1305, Nonce as ChaChaNonce};
 use hkdf::Hkdf;
 use ml_kem::kem::{Decapsulate, DecapsulationKey};
 use ml_kem::{EncodedSizeUser, KemCore, MlKem768, MlKem768Params};
+use p256::ecdh::EphemeralSecret as P256EphemeralSecret;
+use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::PublicKey as P256PublicKey;
 use rand::rngs::OsRng;
 use sentinel_verified::tls_wire::{
-    parse_certificate_message_der_list, split_handshake_messages, TlsRecord, GROUP_X25519,
-    GROUP_X25519_MLKEM768,
+    parse_certificate_message_der_list, split_handshake_messages, TlsRecord, GROUP_SECP256R1,
+    GROUP_X25519, GROUP_X25519_MLKEM768,
 };
 use sha2::{Digest, Sha256, Sha384};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519Secret};
@@ -31,6 +34,9 @@ use crate::cert_inspector::{inspect_der_certificate_in_chain, PublicKeyInventory
 pub struct EphemeralClientKeys {
     x25519_secret: X25519Secret,
     pub x25519_public: [u8; 32],
+    p256_secret: P256EphemeralSecret,
+    /// Uncompressed 65-byte SEC1 `secp256r1` (`0x0017`) public point (`0x04 || X || Y`).
+    pub p256_public_sec1: Vec<u8>,
     mlkem768_dk: DecapsulationKey<MlKem768Params>,
     /// RFC 10024 `X25519MLKEM768` client share: `ML-KEM-768 ek (1184B) || X25519 pub (32B)` = 1216 bytes.
     pub x25519_mlkem768_share: Vec<u8>,
@@ -41,6 +47,12 @@ impl EphemeralClientKeys {
         let mut rng = OsRng;
         let x25519_secret = X25519Secret::random_from_rng(rng);
         let x25519_public = X25519PublicKey::from(&x25519_secret).to_bytes();
+
+        let p256_secret = P256EphemeralSecret::random(&mut rng);
+        let p256_public_sec1 = P256PublicKey::from(&p256_secret)
+            .to_encoded_point(false)
+            .as_bytes()
+            .to_vec();
 
         let (mlkem768_dk, mlkem768_ek) = MlKem768::generate(&mut rng);
         let ek_bytes = mlkem768_ek.as_bytes();
@@ -53,6 +65,8 @@ impl EphemeralClientKeys {
         Self {
             x25519_secret,
             x25519_public,
+            p256_secret,
+            p256_public_sec1,
             mlkem768_dk,
             x25519_mlkem768_share: hybrid_share,
         }
@@ -72,6 +86,16 @@ impl EphemeralClientKeys {
                 let peer_pub = X25519PublicKey::from(peer_bytes);
                 let ss = self.x25519_secret.diffie_hellman(&peer_pub);
                 Ok(Zeroizing::new(ss.as_bytes().to_vec()))
+            }
+            GROUP_SECP256R1 => {
+                let peer_pub = P256PublicKey::from_sec1_bytes(server_share).map_err(|_| {
+                    format!(
+                        "invalid secp256r1 SEC1 server key_share (len {})",
+                        server_share.len()
+                    )
+                })?;
+                let ss = self.p256_secret.diffie_hellman(&peer_pub);
+                Ok(Zeroizing::new(ss.raw_secret_bytes().to_vec()))
             }
             GROUP_X25519_MLKEM768 => {
                 // Per RFC 10024 §3: Server share is ML-KEM-768 ciphertext (1088B) || X25519 pub (32B) = 1120B.
@@ -103,7 +127,7 @@ impl EphemeralClientKeys {
                 Ok(combined)
             }
             other => Err(format!(
-                "TODO(sprint-2): server selected group 0x{other:04X} (only X25519 and X25519MLKEM768 key shares are pre-generated in Sprint 1)"
+                "server selected unsupported TLS 1.3 group 0x{other:04X} (supported: X25519MLKEM768, X25519, secp256r1)"
             )),
         }
     }
@@ -127,7 +151,25 @@ pub enum Tls13CertOutcome {
     StubPending { reason: String },
 }
 
-/// Decrypts TLS 1.3 `ApplicationData` (`0x17`) handshake records using RFC 8446 §7.1 key schedule.
+/// TLS 1.3 handshake transcript inputs up to `ServerHello` (either 1-RTT direct or RFC 8446 §4.4.1 `HelloRetryRequest`).
+#[derive(Debug, Clone, Copy)]
+pub enum Tls13Transcript<'a> {
+    /// Standard 1-RTT handshake: `Transcript-Hash(ClientHello1 || ServerHello)`.
+    Direct {
+        client_hello_hs: &'a [u8],
+        server_hello_hs: &'a [u8],
+    },
+    /// RFC 8446 §4.4.1 `HelloRetryRequest` handshake:
+    /// `Transcript-Hash([0xFE, 0x00, 0x00, Hash.length] || Hash(ClientHello1) || HelloRetryRequest || ClientHello2 || ServerHello2)`.
+    HelloRetry {
+        client_hello1_hs: &'a [u8],
+        hello_retry_request_hs: &'a [u8],
+        client_hello2_hs: &'a [u8],
+        server_hello2_hs: &'a [u8],
+    },
+}
+
+/// Decrypts TLS 1.3 `ApplicationData` (`0x17`) handshake records using a direct 1-RTT transcript.
 pub fn try_decrypt_tls13_certificates(
     cipher_suite: u16,
     shared_secret: &[u8],
@@ -135,14 +177,28 @@ pub fn try_decrypt_tls13_certificates(
     server_hello_hs: &[u8],
     encrypted_records: &[TlsRecord],
 ) -> Tls13CertOutcome {
-    let key_material = match cipher_suite {
-        0x1301 | 0x1303 => derive_sha256_hs_keys(
-            cipher_suite,
-            shared_secret,
+    try_decrypt_tls13_certificates_with_transcript(
+        cipher_suite,
+        shared_secret,
+        Tls13Transcript::Direct {
             client_hello_hs,
             server_hello_hs,
-        ),
-        0x1302 => derive_sha384_hs_keys(shared_secret, client_hello_hs, server_hello_hs),
+        },
+        encrypted_records,
+    )
+}
+
+/// Decrypts TLS 1.3 `ApplicationData` (`0x17`) handshake records using RFC 8446 §7.1 key schedule
+/// for either direct 1-RTT or RFC 8446 §4.4.1 `HelloRetryRequest` transcripts.
+pub fn try_decrypt_tls13_certificates_with_transcript(
+    cipher_suite: u16,
+    shared_secret: &[u8],
+    transcript: Tls13Transcript<'_>,
+    encrypted_records: &[TlsRecord],
+) -> Tls13CertOutcome {
+    let key_material = match cipher_suite {
+        0x1301 | 0x1303 => derive_sha256_hs_keys(cipher_suite, shared_secret, transcript),
+        0x1302 => derive_sha384_hs_keys(shared_secret, transcript),
         other => {
             // TODO(sprint-2): Add TLS_AES_128_CCM_SHA256 (0x1304) record decryption if needed for IoT devices.
             return Tls13CertOutcome::StubPending {
@@ -241,8 +297,7 @@ pub fn try_decrypt_tls13_certificates(
 fn derive_sha256_hs_keys(
     cipher_suite: u16,
     shared_secret: &[u8],
-    ch_hs: &[u8],
-    sh_hs: &[u8],
+    transcript_in: Tls13Transcript<'_>,
 ) -> Result<(Zeroizing<Vec<u8>>, [u8; 12]), String> {
     let empty_hash = Sha256::digest([]);
     let (_, early_secret) = Hkdf::<Sha256>::extract(Some(&[0u8; 32]), &[0u8; 32]);
@@ -251,8 +306,29 @@ fn derive_sha256_hs_keys(
     let (_, hs_secret) = Hkdf::<Sha256>::extract(Some(&derived), shared_secret);
 
     let mut transcript = Sha256::new();
-    transcript.update(ch_hs);
-    transcript.update(sh_hs);
+    match transcript_in {
+        Tls13Transcript::Direct {
+            client_hello_hs,
+            server_hello_hs,
+        } => {
+            transcript.update(client_hello_hs);
+            transcript.update(server_hello_hs);
+        }
+        Tls13Transcript::HelloRetry {
+            client_hello1_hs,
+            hello_retry_request_hs,
+            client_hello2_hs,
+            server_hello2_hs,
+        } => {
+            // RFC 8446 §4.4.1 synthetic message_hash = [0xFE, 0x00, 0x00, 32] || SHA-256(CH1)
+            let ch1_hash = Sha256::digest(client_hello1_hs);
+            transcript.update([0xFE, 0x00, 0x00, 32]);
+            transcript.update(ch1_hash);
+            transcript.update(hello_retry_request_hs);
+            transcript.update(client_hello2_hs);
+            transcript.update(server_hello2_hs);
+        }
+    }
     let ch_sh_hash = transcript.finalize();
 
     let s_hs_traffic_raw = hkdf_expand_label_sha256(&hs_secret, b"s hs traffic", &ch_sh_hash, 32)?;
@@ -274,8 +350,7 @@ fn derive_sha256_hs_keys(
 
 fn derive_sha384_hs_keys(
     shared_secret: &[u8],
-    ch_hs: &[u8],
-    sh_hs: &[u8],
+    transcript_in: Tls13Transcript<'_>,
 ) -> Result<(Zeroizing<Vec<u8>>, [u8; 12]), String> {
     let empty_hash = Sha384::digest([]);
     let (_, early_secret) = Hkdf::<Sha384>::extract(Some(&[0u8; 48]), &[0u8; 48]);
@@ -284,8 +359,29 @@ fn derive_sha384_hs_keys(
     let (_, hs_secret) = Hkdf::<Sha384>::extract(Some(&derived), shared_secret);
 
     let mut transcript = Sha384::new();
-    transcript.update(ch_hs);
-    transcript.update(sh_hs);
+    match transcript_in {
+        Tls13Transcript::Direct {
+            client_hello_hs,
+            server_hello_hs,
+        } => {
+            transcript.update(client_hello_hs);
+            transcript.update(server_hello_hs);
+        }
+        Tls13Transcript::HelloRetry {
+            client_hello1_hs,
+            hello_retry_request_hs,
+            client_hello2_hs,
+            server_hello2_hs,
+        } => {
+            // RFC 8446 §4.4.1 synthetic message_hash = [0xFE, 0x00, 0x00, 48] || SHA-384(CH1)
+            let ch1_hash = Sha384::digest(client_hello1_hs);
+            transcript.update([0xFE, 0x00, 0x00, 48]);
+            transcript.update(ch1_hash);
+            transcript.update(hello_retry_request_hs);
+            transcript.update(client_hello2_hs);
+            transcript.update(server_hello2_hs);
+        }
+    }
     let ch_sh_hash = transcript.finalize();
 
     let s_hs_traffic_raw = hkdf_expand_label_sha384(&hs_secret, b"s hs traffic", &ch_sh_hash, 48)?;

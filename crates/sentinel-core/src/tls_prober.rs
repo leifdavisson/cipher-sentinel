@@ -14,7 +14,10 @@ use crate::cert_inspector::{inspect_der_certificate_in_chain, PublicKeyInventory
 use crate::cipher_catalog::{
     format_named_group, format_tls_version, lookup_cipher, CipherInfo, ExtensiveProbeGroup,
 };
-use crate::tls13_decrypt::{try_decrypt_tls13_certificates, EphemeralClientKeys, Tls13CertOutcome};
+use crate::tls13_decrypt::{
+    try_decrypt_tls13_certificates_with_transcript, EphemeralClientKeys, Tls13CertOutcome,
+    Tls13Transcript,
+};
 
 /// Status of X.509 certificate chain collection during a TLS probe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +56,8 @@ pub struct PreparedTlsProbe {
     pub label: String,
     pub client_hello_record: Vec<u8>,
     pub expected_sni: Option<String>,
+    random: [u8; 32],
+    session_id: [u8; 32],
     ephemeral_keys: Option<EphemeralClientKeys>,
 }
 
@@ -121,6 +126,7 @@ impl PreparedTlsProbe {
             ],
             signature_algorithms: DEFAULT_SIG_ALGS,
             key_shares: &key_shares,
+            cookie: None,
         };
 
         let client_hello_record = build_client_hello_record(&spec).map_err(TlsProberError::Wire)?;
@@ -129,6 +135,8 @@ impl PreparedTlsProbe {
             label: "Primary TLS 1.3 (X25519MLKEM768) + TLS 1.2 Probe".to_string(),
             client_hello_record,
             expected_sni: sni.map(String::from),
+            random,
+            session_id,
             ephemeral_keys: Some(keys),
         })
     }
@@ -175,6 +183,7 @@ impl PreparedTlsProbe {
             supported_groups: groups,
             signature_algorithms: sigs,
             key_shares: &[],
+            cookie: None,
         };
 
         let client_hello_record = build_client_hello_record(&spec).map_err(TlsProberError::Wire)?;
@@ -187,18 +196,80 @@ impl PreparedTlsProbe {
             } else {
                 None
             },
+            random,
+            session_id,
             ephemeral_keys: None,
         })
+    }
+
+    /// Pure Sans-I/O check: if the server's first `ServerHello` in `records` is an RFC 8446 §4.1.4
+    /// `HelloRetryRequest` requesting a supported key-share group (`secp256r1`, `X25519`, or `X25519MLKEM768`),
+    /// builds a compliant `ClientHello2` record echoing `session_id` and any `cookie` (`0x002C`).
+    pub fn build_hrr_client_hello2(&self, records: &[TlsRecord]) -> Option<Vec<u8>> {
+        let keys = self.ephemeral_keys.as_ref()?;
+        let mut cleartext = Vec::new();
+        for rec in records {
+            if rec.content_type == 0x16 {
+                cleartext.extend_from_slice(&rec.payload);
+            }
+        }
+        let msgs = split_handshake_messages(&cleartext).ok()?;
+        let (_, sh_body, _) = msgs.iter().find(|(t, _, _)| *t == 0x02).copied()?;
+        let sh = parse_server_hello_body(sh_body).ok()?;
+        if !sh.is_hello_retry_request || sh.negotiated_version != 0x0304 {
+            return None;
+        }
+        let selected_group = sh.key_share_group?;
+        let share_bytes: &[u8] = match selected_group {
+            GROUP_SECP256R1 => &keys.p256_public_sec1,
+            GROUP_X25519 => &keys.x25519_public,
+            GROUP_X25519_MLKEM768 => &keys.x25519_mlkem768_share,
+            _ => return None,
+        };
+
+        let key_shares = [KeyShareOffer {
+            group: selected_group,
+            key_exchange: share_bytes,
+        }];
+        let spec = ClientHelloSpec {
+            record_legacy_version: 0x0303,
+            client_version: 0x0303,
+            random: self.random,
+            session_id: &self.session_id,
+            cipher_suites: DEFAULT_DUAL_CIPHERS,
+            sni: self.expected_sni.as_deref(),
+            supported_versions: &[0x0304, 0x0303, 0x0302, 0x0301],
+            supported_groups: &[
+                GROUP_X25519_MLKEM768,
+                GROUP_X25519,
+                GROUP_SECP256R1,
+                GROUP_SECP384R1,
+            ],
+            signature_algorithms: DEFAULT_SIG_ALGS,
+            key_shares: &key_shares,
+            cookie: sh.hrr_cookie.as_deref(),
+        };
+        build_client_hello_record(&spec).ok()
     }
 
     /// Pure Sans-I/O check indicating whether `records` already contain a complete target handshake
     /// frame (`Alert`, TLS <= 1.2 `Certificate`/`ServerHelloDone`, or TLS 1.3 decrypted `Certificate`/stub),
     /// replacing the v0.1.0-alpha.1 fixed 3-record cutoff.
     pub fn is_handshake_target_complete(&self, records: &[TlsRecord]) -> bool {
+        self.is_handshake_target_complete_with_hrr(records, None)
+    }
+
+    /// Variant of [`PreparedTlsProbe::is_handshake_target_complete`] accounting for an active
+    /// single-connection `HelloRetryRequest` `ClientHello2` exchange.
+    pub fn is_handshake_target_complete_with_hrr(
+        &self,
+        records: &[TlsRecord],
+        ch2_record: Option<&[u8]>,
+    ) -> bool {
         if records.iter().any(|r| r.content_type == 0x15) {
             return true;
         }
-        let Ok(summary) = self.parse_server_records_with_truncation(records, None) else {
+        let Ok(summary) = self.parse_server_records_with_hrr(records, ch2_record, None) else {
             return false;
         };
         if matches!(summary.cert_status, CertCollectionStatus::Incomplete { .. }) {
@@ -225,7 +296,7 @@ impl PreparedTlsProbe {
         &self,
         records: &[TlsRecord],
     ) -> Result<TlsProbeSummary, TlsProberError> {
-        self.parse_server_records_with_truncation(records, None)
+        self.parse_server_records_with_hrr(records, None, None)
     }
 
     /// Parses deframed server `TlsRecord`s into a `TlsProbeSummary`, propagating explicit
@@ -233,6 +304,17 @@ impl PreparedTlsProbe {
     pub fn parse_server_records_with_truncation(
         &self,
         records: &[TlsRecord],
+        transport_truncation: Option<&str>,
+    ) -> Result<TlsProbeSummary, TlsProberError> {
+        self.parse_server_records_with_hrr(records, None, transport_truncation)
+    }
+
+    /// Parses deframed server `TlsRecord`s into a `TlsProbeSummary`, supporting both direct 1-RTT
+    /// handshakes and single-connection RFC 8446 §4.1.4 `HelloRetryRequest` retries when `ch2_record` is supplied.
+    pub fn parse_server_records_with_hrr(
+        &self,
+        records: &[TlsRecord],
+        ch2_record: Option<&[u8]>,
         transport_truncation: Option<&str>,
     ) -> Result<TlsProbeSummary, TlsProberError> {
         let mut cleartext_hs_bytes = Vec::new();
@@ -266,13 +348,58 @@ impl PreparedTlsProbe {
 
         let hs_msgs =
             split_handshake_messages(&cleartext_hs_bytes).map_err(TlsProberError::Wire)?;
-        let (_, sh_body, sh_full_hs) = hs_msgs
+        let sh_frames: Vec<_> = hs_msgs
             .iter()
-            .find(|(t, _, _)| *t == 0x02)
+            .filter(|(t, _, _)| *t == 0x02)
+            .copied()
+            .collect();
+        let (_, first_sh_body, first_sh_full_hs) = sh_frames
+            .first()
             .copied()
             .ok_or(TlsProberError::MissingServerHello)?;
 
-        let sh = parse_server_hello_body(sh_body).map_err(TlsProberError::Wire)?;
+        let first_sh = parse_server_hello_body(first_sh_body).map_err(TlsProberError::Wire)?;
+
+        // Determine active ServerHello: if first_sh is an HRR AND we sent ClientHello2,
+        // wait for ServerHello2 (`sh_frames[1]`) before attempting AEAD decryption!
+        let (sh, active_sh_full_hs, hrr_first_hs) = if first_sh.is_hello_retry_request
+            && ch2_record.is_some()
+        {
+            if let Some(&(_, sh2_body, sh2_full_hs)) = sh_frames.get(1) {
+                let sh2 = parse_server_hello_body(sh2_body).map_err(TlsProberError::Wire)?;
+                (sh2, sh2_full_hs, Some(first_sh_full_hs))
+            } else {
+                let cipher = lookup_cipher(first_sh.cipher_suite);
+                let negotiated_group = first_sh
+                    .key_share_group
+                    .map(format_named_group)
+                    .map(String::from);
+                let base = "INCOMPLETE: awaiting ServerHello2 after HelloRetryRequest";
+                let reason = match transport_truncation {
+                    Some(lim) => format!("{base} ({lim})"),
+                    None => base.to_string(),
+                };
+                return Ok(TlsProbeSummary {
+                    probe_label: self.label.clone(),
+                    negotiated_version_code: first_sh.negotiated_version,
+                    negotiated_version: format_tls_version(first_sh.negotiated_version).to_string(),
+                    cipher,
+                    negotiated_group,
+                    negotiated_group_code: first_sh.key_share_group,
+                    dhe_prime_bits: None,
+                    expected_sni: self.expected_sni.clone(),
+                    is_pqc_hybrid_kex: matches!(first_sh.key_share_group, Some(0x11EB..=0x11ED)),
+                    cert_status: CertCollectionStatus::Incomplete {
+                        reason: reason.clone(),
+                    },
+                    certificates: Vec::new(),
+                    tls13_cert_stub_note: Some(reason),
+                });
+            }
+        } else {
+            (first_sh, first_sh_full_hs, None)
+        };
+
         let cipher = lookup_cipher(sh.cipher_suite);
         let mut negotiated_group_code = sh.key_share_group;
         let mut negotiated_group = sh.key_share_group.map(format_named_group).map(String::from);
@@ -286,7 +413,7 @@ impl PreparedTlsProbe {
         if sh.negotiated_version == 0x0304 {
             if sh.is_hello_retry_request {
                 let reason = format!(
-                    "TODO(sprint-2): Server issued HelloRetryRequest for group {:?}",
+                    "Server issued HelloRetryRequest for unsupported group {:?}",
                     negotiated_group
                 );
                 tls13_cert_stub_note = Some(reason.clone());
@@ -294,13 +421,28 @@ impl PreparedTlsProbe {
             } else if let (Some(keys), Some(grp)) = (&self.ephemeral_keys, sh.key_share_group) {
                 match keys.compute_shared_secret(grp, &sh.key_share_bytes) {
                     Ok(shared_secret) => {
-                        let ch_hs = client_hello_handshake_slice(&self.client_hello_record)
+                        let ch1_hs = client_hello_handshake_slice(&self.client_hello_record)
                             .map_err(TlsProberError::Wire)?;
-                        match try_decrypt_tls13_certificates(
+                        let transcript =
+                            if let (Some(hrr_hs), Some(ch2_rec)) = (hrr_first_hs, ch2_record) {
+                                let ch2_hs = client_hello_handshake_slice(ch2_rec)
+                                    .map_err(TlsProberError::Wire)?;
+                                Tls13Transcript::HelloRetry {
+                                    client_hello1_hs: ch1_hs,
+                                    hello_retry_request_hs: hrr_hs,
+                                    client_hello2_hs: ch2_hs,
+                                    server_hello2_hs: active_sh_full_hs,
+                                }
+                            } else {
+                                Tls13Transcript::Direct {
+                                    client_hello_hs: ch1_hs,
+                                    server_hello_hs: active_sh_full_hs,
+                                }
+                            };
+                        match try_decrypt_tls13_certificates_with_transcript(
                             sh.cipher_suite,
                             &shared_secret,
-                            ch_hs,
-                            sh_full_hs,
+                            transcript,
                             &post_sh_records,
                         ) {
                             Tls13CertOutcome::Decrypted(certs) => {

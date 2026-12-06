@@ -61,6 +61,7 @@ fn classify_connect_error(err: std::io::Error) -> NetShellError {
 #[derive(Debug)]
 pub struct TlsExchangeOutcome {
     pub records: Vec<TlsRecord>,
+    pub hrr_client_hello2_record: Option<Vec<u8>>,
     pub truncation_note: Option<String>,
 }
 
@@ -103,6 +104,7 @@ pub fn exchange_tls_probe_bounded(
 
     let mut deframer = TlsRecordDeframer::with_max_bytes(max_bytes);
     let mut records = Vec::new();
+    let mut hrr_client_hello2_record: Option<Vec<u8>> = None;
     let mut truncation_note = None;
     let mut chunk = [0u8; 4096];
 
@@ -153,15 +155,37 @@ pub fn exchange_tls_probe_bounded(
                         early_probe_transport_exit(stream);
                         return Ok(TlsExchangeOutcome {
                             records,
+                            hrr_client_hello2_record,
                             truncation_note: None,
                         });
                     }
                 }
 
-                if probe.is_handshake_target_complete(&records) {
+                // Single-connection RFC 8446 §4.1.4 HelloRetryRequest handling (at most 1 retry per probe)
+                if hrr_client_hello2_record.is_none() {
+                    if let Some(ch2_rec) = probe.build_hrr_client_hello2(&records) {
+                        let rem_write = deadline.saturating_duration_since(Instant::now());
+                        if !rem_write.is_zero() {
+                            stream
+                                .set_write_timeout(Some(rem_write))
+                                .map_err(NetShellError::PostConnectIo)?;
+                            stream
+                                .write_all(&ch2_rec)
+                                .map_err(NetShellError::PostConnectIo)?;
+                            stream.flush().map_err(NetShellError::PostConnectIo)?;
+                            hrr_client_hello2_record = Some(ch2_rec);
+                        }
+                    }
+                }
+
+                if probe.is_handshake_target_complete_with_hrr(
+                    &records,
+                    hrr_client_hello2_record.as_deref(),
+                ) {
                     early_probe_transport_exit(stream);
                     return Ok(TlsExchangeOutcome {
                         records,
+                        hrr_client_hello2_record,
                         truncation_note: None,
                     });
                 }
@@ -196,6 +220,7 @@ pub fn exchange_tls_probe_bounded(
     early_probe_transport_exit(stream);
     Ok(TlsExchangeOutcome {
         records,
+        hrr_client_hello2_record,
         truncation_note,
     })
 }
