@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-beta.1-rc.1] - 2026-12-05
+
+### Added
+- **Single-Connection TLS 1.3 `HelloRetryRequest` & FIPS `P-256` (`secp256r1`) Certificate Decryption:** Implemented [RFC 8446 §4.1.4](https://www.rfc-editor.org/rfc/rfc8446#section-4.1.4) + [§4.4.1](https://www.rfc-editor.org/rfc/rfc8446#section-4.4.1) synthetic `message_hash` (`[0xFE, 0x00, 0x00, HashLen] || Hash(CH1)`) transcript key derivation, `cookie` (`0x002C`) echo, and pure-Rust [`p256`](https://github.com/RustCrypto/elliptic-curves) ECDHE decryption on the **same TCP socket** (`connections_used == 1`), verified live against [OpenSSL 3](https://www.openssl.org/) `s_server -tls1_3 -curves P-256` over kernel IPv6 (`[3fff:172:20:20::1]`).
+- **Kani-Proved Bounded CIDR Expansion (`S9`), `--targets-file` (`-T`), and `--max-hosts`:** Added `#![no_std]` `sentinel_verified::cidr` with the **13th [Kani](https://github.com/model-checking/kani) proof harness** (`prove_cidr_host_count_cap_never_exceeded`), supporting IPv4 (`/20`..`/32`) and IPv6 (`/116`..`/128`) CIDR subnets, `:port` / `ssh://` / `tls://` qualifiers, `#`-commented `--targets-file` inventories, and `--max-hosts <1..=4096>` (default `256`, failing fast with exit code `2` on accidental `/8` or `/64` typos).
+- **Zero-Dependency Parser Chaos Fuzzing, Torture Transport & `/24` Scale Suites:** Added deterministic `SplitMix64` structure-aware fuzzing (`crates/sentinel-core/tests/parser_chaos_fuzzer.rs`, `MAX_PEM_BLOCKS_PER_FILE = 512`, `make fuzz`), `-j 16` hostile transport torture tests (`HTTP/1.1 400` on `:443`, TLS slowloris, `endlessh` SSH tarpit, `2 MiB` TLS/SSH garbage floods, mid-header EOF), and `254`-host `/24` scale validation (`cbom`, `sarif`, `html`).
+
+### Fixed
+- **RFC 4253 §4.2 Multi-Write SSH Pre-Banner Lines & Tarpit Headroom:** Hardened `exchange_ssh_kexinit` in `crates/sentinel-scanner/src/net_shell.rs` to skip optional pre-banner warning lines across split TCP writes until `"SSH-"` + `\n` + `pkt_len + 4` arrives, and clamped read headroom strictly to `32,768` bytes.
+
 ## [0.1.0-alpha.2-rc.4] - 2026-12-05
 
 ### Fixed

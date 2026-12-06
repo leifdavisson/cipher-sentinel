@@ -5,6 +5,7 @@
 
 extern crate alloc;
 
+pub mod cidr;
 pub mod ip_filter;
 pub mod permits;
 pub mod rate_limiter;

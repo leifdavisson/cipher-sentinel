@@ -501,8 +501,9 @@ fn scan_target_with_pacer(
             ) {
                 Ok(exch) => {
                     answered_safe_addr = Some(cand);
-                    match primary_probe.parse_server_records_with_truncation(
+                    match primary_probe.parse_server_records_with_hrr(
                         &exch.records,
+                        exch.hrr_client_hello2_record.as_deref(),
                         exch.truncation_note.as_deref(),
                     ) {
                         Ok(summary) => {
@@ -574,8 +575,9 @@ fn scan_target_with_pacer(
                     req.timeout,
                     req.max_handshake_bytes,
                 ) {
-                    if let Ok(summary) = prepared.parse_server_records_with_truncation(
+                    if let Ok(summary) = prepared.parse_server_records_with_hrr(
                         &exch.records,
+                        exch.hrr_client_hello2_record.as_deref(),
                         exch.truncation_note.as_deref(),
                     ) {
                         if !tls_probes.is_empty() || skipped_or_error.is_some() {
@@ -609,8 +611,9 @@ fn scan_target_with_pacer(
                 req.max_handshake_bytes,
             ) {
                 Ok(exch) => {
-                    if let Ok(summary) = prepared.parse_server_records_with_truncation(
+                    if let Ok(summary) = prepared.parse_server_records_with_hrr(
                         &exch.records,
+                        exch.hrr_client_hello2_record.as_deref(),
                         exch.truncation_note.as_deref(),
                     ) {
                         skipped_or_error = None;

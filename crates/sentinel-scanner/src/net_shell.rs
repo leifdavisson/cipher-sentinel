@@ -61,6 +61,7 @@ fn classify_connect_error(err: std::io::Error) -> NetShellError {
 #[derive(Debug)]
 pub struct TlsExchangeOutcome {
     pub records: Vec<TlsRecord>,
+    pub hrr_client_hello2_record: Option<Vec<u8>>,
     pub truncation_note: Option<String>,
 }
 
@@ -103,6 +104,7 @@ pub fn exchange_tls_probe_bounded(
 
     let mut deframer = TlsRecordDeframer::with_max_bytes(max_bytes);
     let mut records = Vec::new();
+    let mut hrr_client_hello2_record: Option<Vec<u8>> = None;
     let mut truncation_note = None;
     let mut chunk = [0u8; 4096];
 
@@ -153,15 +155,37 @@ pub fn exchange_tls_probe_bounded(
                         early_probe_transport_exit(stream);
                         return Ok(TlsExchangeOutcome {
                             records,
+                            hrr_client_hello2_record,
                             truncation_note: None,
                         });
                     }
                 }
 
-                if probe.is_handshake_target_complete(&records) {
+                // Single-connection RFC 8446 §4.1.4 HelloRetryRequest handling (at most 1 retry per probe)
+                if hrr_client_hello2_record.is_none() {
+                    if let Some(ch2_rec) = probe.build_hrr_client_hello2(&records) {
+                        let rem_write = deadline.saturating_duration_since(Instant::now());
+                        if !rem_write.is_zero() {
+                            stream
+                                .set_write_timeout(Some(rem_write))
+                                .map_err(NetShellError::PostConnectIo)?;
+                            stream
+                                .write_all(&ch2_rec)
+                                .map_err(NetShellError::PostConnectIo)?;
+                            stream.flush().map_err(NetShellError::PostConnectIo)?;
+                            hrr_client_hello2_record = Some(ch2_rec);
+                        }
+                    }
+                }
+
+                if probe.is_handshake_target_complete_with_hrr(
+                    &records,
+                    hrr_client_hello2_record.as_deref(),
+                ) {
                     early_probe_transport_exit(stream);
                     return Ok(TlsExchangeOutcome {
                         records,
+                        hrr_client_hello2_record,
                         truncation_note: None,
                     });
                 }
@@ -196,6 +220,7 @@ pub fn exchange_tls_probe_bounded(
     early_probe_transport_exit(stream);
     Ok(TlsExchangeOutcome {
         records,
+        hrr_client_hello2_record,
         truncation_note,
     })
 }
@@ -224,9 +249,13 @@ pub fn exchange_ssh_kexinit(
         .map_err(NetShellError::PostConnectIo)?;
     stream.flush().map_err(NetShellError::PostConnectIo)?;
 
+    const MAX_SSH_READ_BYTES: usize = 32_768;
     let mut out = Vec::with_capacity(4096);
     let mut buf = [0u8; 4096];
-    while Instant::now() < deadline && out.len() < 32_768 {
+    loop {
+        if out.len() >= MAX_SSH_READ_BYTES {
+            break;
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
@@ -237,13 +266,21 @@ pub fn exchange_ssh_kexinit(
         match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                out.extend_from_slice(&buf[..n]);
-                if let Some(nl) = out.iter().position(|&b| b == b'\n') {
-                    let rem = &out[nl + 1..];
-                    if rem.len() >= 5 {
-                        let pkt_len = u32::from_be_bytes([rem[0], rem[1], rem[2], rem[3]]) as usize;
-                        if rem.len() >= 4 + pkt_len {
-                            break;
+                let headroom = MAX_SSH_READ_BYTES.saturating_sub(out.len());
+                let take = n.min(headroom);
+                out.extend_from_slice(&buf[..take]);
+
+                // Per RFC 4253 §4.2, ignore optional pre-banner warning lines until `SSH-` arrives
+                if let Some(ssh_pos) = out.windows(4).position(|w| w == b"SSH-") {
+                    let after_ssh = &out[ssh_pos..];
+                    if let Some(nl_rel) = after_ssh.iter().position(|&b| b == b'\n') {
+                        let rem = &after_ssh[nl_rel + 1..];
+                        if rem.len() >= 5 {
+                            let pkt_len =
+                                u32::from_be_bytes([rem[0], rem[1], rem[2], rem[3]]) as usize;
+                            if rem.len() >= pkt_len.saturating_add(4) {
+                                break;
+                            }
                         }
                     }
                 }

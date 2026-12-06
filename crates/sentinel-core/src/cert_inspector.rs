@@ -267,10 +267,17 @@ pub fn hostname_matches_cert(hostname: &str, cert: &PublicKeyInventory) -> bool 
     }
 }
 
-/// Parses PEM-encoded X.509 certificate(s) from bytes.
+/// Maximum PEM blocks parsed from a single file (`512` covers full OS CA bundles while preventing
+/// CPU amplification on crafted multi-thousand-block PEM bombs).
+pub const MAX_PEM_BLOCKS_PER_FILE: usize = 512;
+
+/// Parses PEM-encoded X.509 certificate(s) from bytes (bounded to `MAX_PEM_BLOCKS_PER_FILE`).
 pub fn inspect_pem_certificates(pem_bytes: &[u8]) -> Result<Vec<PublicKeyInventory>, InspectError> {
     let mut results = Vec::new();
     for pem_res in Pem::iter_from_buffer(pem_bytes) {
+        if results.len() >= MAX_PEM_BLOCKS_PER_FILE {
+            break;
+        }
         let pem = pem_res.map_err(|e| InspectError::X509Parse(e.to_string()))?;
         if pem.label == "CERTIFICATE" {
             results.push(inspect_der_certificate(&pem.contents)?);
@@ -410,14 +417,19 @@ pub fn inspect_private_keys_zeroized(raw_bytes: Zeroizing<Vec<u8>>) -> Vec<Publi
                 }
                 current_label = None;
                 current_block.clear();
+                if out.len() >= MAX_PEM_BLOCKS_PER_FILE {
+                    break;
+                }
             }
         }
     }
 
     // Handle truncated PEM block where BEGIN ... PRIVATE KEY had no matching END marker
-    if let Some(lbl) = current_label {
-        if let Some(inv) = inspect_single_pem_private_key_block(&lbl, &current_block) {
-            out.push(inv);
+    if out.len() < MAX_PEM_BLOCKS_PER_FILE {
+        if let Some(lbl) = current_label {
+            if let Some(inv) = inspect_single_pem_private_key_block(&lbl, &current_block) {
+                out.push(inv);
+            }
         }
     }
 
