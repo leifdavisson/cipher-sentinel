@@ -48,7 +48,7 @@ pub struct Cli {
 #[derive(Subcommand, Debug)]
 pub enum Commands {
     /// Inventory network TLS/SSH endpoints and/or local certificates & SSH keys
-    Scan(ScanArgs),
+    Scan(Box<ScanArgs>),
     /// Validate embedded algorithm, compliance, and remediation breadcrumb databases
     RulesValidate,
 }

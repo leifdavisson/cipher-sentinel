@@ -21,7 +21,7 @@ fn main() -> ExitCode {
             return ExitCode::from(EXIT_USAGE_ERROR);
         }
         Some(Commands::RulesValidate) => commands::rules_validate::execute(),
-        Some(Commands::Scan(args)) => commands::scan::execute(args),
+        Some(Commands::Scan(args)) => commands::scan::execute(*args),
     };
 
     match result {
