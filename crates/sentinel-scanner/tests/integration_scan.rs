@@ -99,6 +99,7 @@ fn detects_local_pkcs1_combined_pem_and_symlinks_and_blocks_ssrf_imds() {
         concurrency: 2,
         allow_private: true,
         probe_ssh: false,
+        quiet: true,
     };
 
     let report = execute_scan(&cfg).unwrap();

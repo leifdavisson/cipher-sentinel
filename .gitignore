@@ -1,4 +1,20 @@
+# Build & release artifacts
 /target
 /dist
 **/*.rs.bk
+
+# OS & editor scratch files
 .DS_Store
+Thumbs.db
+*.swp
+*~
+/scratch/
+
+# Local environment & ad-hoc operator scan deliverables (OPSEC guard)
+.env
+.env.*
+!.env.example
+*.sarif
+*.cbom.json
+*-report.html
+network-audit.html

@@ -32,6 +32,7 @@ pub struct TomlFileConfig {
     pub ssh: Option<bool>,
     pub format: Option<CliOutputFormat>,
     pub fail_on: Option<CliFailOnSeverity>,
+    pub quiet: Option<bool>,
 }
 
 pub struct ResolvedScanPlan {
@@ -119,6 +120,7 @@ pub fn resolve_scan_plan(args: ScanArgs) -> Result<ResolvedScanPlan, CliError> {
         concurrency: args.concurrency.or(file_cfg.concurrency).unwrap_or(4),
         allow_private: args.allow_private || file_cfg.allow_private.unwrap_or(false),
         probe_ssh: args.ssh || file_cfg.ssh.unwrap_or(false),
+        quiet: args.quiet || file_cfg.quiet.unwrap_or(false),
     };
 
     Ok(ResolvedScanPlan {

@@ -138,10 +138,26 @@ fn normalize_sarif_location(
 
     if looks_like_fs_path {
         let normalized_slashes = raw_location.replace('\\', "/");
-        let uri = if normalized_slashes.starts_with('/') {
-            format!("file://{normalized_slashes}")
+        if let Some(unc_rest) = normalized_slashes
+            .strip_prefix("//?/UNC/")
+            .or_else(|| normalized_slashes.strip_prefix("//?/unc/"))
+        {
+            return (format!("file://{unc_rest}"), region);
+        }
+        let stripped = normalized_slashes
+            .strip_prefix("//?/")
+            .unwrap_or(&normalized_slashes);
+        let bytes = stripped.as_bytes();
+        let is_win_drive = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'/';
+        let uri = if stripped.starts_with('/') {
+            format!("file://{stripped}")
+        } else if is_win_drive {
+            format!("file:///{stripped}")
         } else {
-            normalized_slashes
+            stripped.to_string()
         };
         (uri, region)
     } else {
@@ -223,7 +239,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn brackets_bare_ipv6_authorities_per_rfc3986() {
+    fn brackets_bare_ipv6_authorities_and_normalizes_windows_paths_per_rfc3986() {
         assert_eq!(
             normalize_sarif_location("2606:4700:4700::1111", None).0,
             "tls://[2606:4700:4700::1111]"
@@ -239,6 +255,18 @@ mod tests {
         assert_eq!(
             normalize_sarif_location("/etc/ssh/known_hosts", Some(7)).0,
             "file:///etc/ssh/known_hosts"
+        );
+        assert_eq!(
+            normalize_sarif_location(r"C:\ProgramData\ssh\ssh_host_rsa_key", Some(1)).0,
+            "file:///C:/ProgramData/ssh/ssh_host_rsa_key"
+        );
+        assert_eq!(
+            normalize_sarif_location(r"\\?\D:\pki\ca.pem", None).0,
+            "file:///D:/pki/ca.pem"
+        );
+        assert_eq!(
+            normalize_sarif_location(r"\\?\UNC\fileserver\pki\root.crt", None).0,
+            "file://fileserver/pki/root.crt"
         );
     }
 }

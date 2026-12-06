@@ -107,6 +107,10 @@ pub struct ScanArgs {
     #[arg(long, short = 'o')]
     pub output: Option<PathBuf>,
 
+    /// Suppress multi-target progress messages written to stderr
+    #[arg(long, short = 'q')]
+    pub quiet: bool,
+
     /// Opt-in CI policy gate: exit `1` if any finding meets/exceeds this severity (`info`, `low`, `medium`, `high`, `critical`),
     /// or exit `3` if any target/file scan was incomplete. Report output is always written before exiting.
     #[arg(long, value_enum)]
