@@ -971,3 +971,387 @@ fn tls13_hello_retry_request_p256_completes_on_single_connection_and_decrypts_ce
     );
     assert_eq!(p.certificates.len(), 1);
 }
+
+fn hkdf_expand_label_sha384(
+    hkdf: &Hkdf<sha2::Sha384>,
+    label: &[u8],
+    ctx: &[u8],
+    out_len: usize,
+) -> Vec<u8> {
+    let full_len = 6 + label.len();
+    let mut info = Vec::with_capacity(4 + full_len + ctx.len());
+    info.extend_from_slice(&(out_len as u16).to_be_bytes());
+    info.push(full_len as u8);
+    info.extend_from_slice(b"tls13 ");
+    info.extend_from_slice(label);
+    info.push(ctx.len() as u8);
+    info.extend_from_slice(ctx);
+    let mut okm = vec![0u8; out_len];
+    hkdf.expand(&info, &mut okm).unwrap();
+    okm
+}
+
+#[test]
+fn tls13_hello_retry_request_pqc_hybrids_mlkem_and_p384_decrypt_on_single_connection() {
+    use aes_gcm::Aes256Gcm;
+    use ml_kem::MlKem1024Params;
+    use p256::ecdh::EphemeralSecret as P256EphemeralSecret;
+    use p256::elliptic_curve::sec1::ToSec1Point as _;
+    use p256::elliptic_curve::Generate;
+    use p256::PublicKey as P256PublicKey;
+    use p384::ecdh::EphemeralSecret as P384EphemeralSecret;
+    use p384::PublicKey as P384PublicKey;
+    use sentinel_core::cipher_catalog::PqcKexMode;
+    use sentinel_verified::tls_wire::{
+        GROUP_MLKEM768, GROUP_SECP256R1_MLKEM768, GROUP_SECP384R1, GROUP_SECP384R1_MLKEM1024,
+        HELLO_RETRY_REQUEST_RANDOM,
+    };
+    use sha2::Sha384;
+
+    let Some(ip) = detect_local_private_ip() else {
+        return;
+    };
+
+    let cases: &[(u16, &str, u16, PqcKexMode, bool)] = &[
+        (
+            GROUP_SECP256R1_MLKEM768,
+            "SecP256r1MLKEM768",
+            0x1301,
+            PqcKexMode::Hybrid,
+            true,
+        ),
+        (
+            GROUP_SECP384R1_MLKEM1024,
+            "SecP384r1MLKEM1024",
+            0x1302,
+            PqcKexMode::Hybrid,
+            true,
+        ),
+        (
+            GROUP_MLKEM768,
+            "MLKEM768",
+            0x1301,
+            PqcKexMode::PurePqc,
+            true,
+        ),
+        (
+            GROUP_SECP384R1,
+            "secp384r1",
+            0x1302,
+            PqcKexMode::None,
+            false,
+        ),
+    ];
+
+    for &(group_code, expected_name, cipher_code, expected_mode, expected_pqc_ready) in cases {
+        let listener = TcpListener::bind(SocketAddr::new(ip, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cert_der = build_synthetic_x509_der_rsa2048();
+
+        thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+
+            let mut hdr1 = [0u8; 5];
+            if stream.read_exact(&mut hdr1).is_err() {
+                return;
+            }
+            let len1 = u16::from_be_bytes([hdr1[3], hdr1[4]]) as usize;
+            let mut ch1_hs = vec![0u8; len1];
+            if stream.read_exact(&mut ch1_hs).is_err() {
+                return;
+            }
+            let sid_len = ch1_hs[4 + 34] as usize;
+            let sid = ch1_hs[4 + 35..4 + 35 + sid_len].to_vec();
+
+            let mut hrr_exts = Vec::new();
+            hrr_exts.extend_from_slice(&[0x00, 0x2B, 0x00, 0x02, 0x03, 0x04]);
+            hrr_exts.extend_from_slice(&[0x00, 0x33, 0x00, 0x02]);
+            hrr_exts.extend_from_slice(&group_code.to_be_bytes());
+
+            let mut hrr_body = Vec::new();
+            hrr_body.extend_from_slice(&[0x03, 0x03]);
+            hrr_body.extend_from_slice(&HELLO_RETRY_REQUEST_RANDOM);
+            hrr_body.push(sid.len() as u8);
+            hrr_body.extend_from_slice(&sid);
+            hrr_body.extend_from_slice(&cipher_code.to_be_bytes());
+            hrr_body.push(0x00);
+            hrr_body.extend_from_slice(&(hrr_exts.len() as u16).to_be_bytes());
+            hrr_body.extend_from_slice(&hrr_exts);
+
+            let mut hrr_hs = vec![0x02];
+            let hrr_blen = hrr_body.len();
+            hrr_hs.extend_from_slice(&[
+                ((hrr_blen >> 16) & 0xFF) as u8,
+                ((hrr_blen >> 8) & 0xFF) as u8,
+                (hrr_blen & 0xFF) as u8,
+            ]);
+            hrr_hs.extend_from_slice(&hrr_body);
+
+            let mut hrr_wire = vec![0x16, 0x03, 0x03];
+            hrr_wire.extend_from_slice(&(hrr_hs.len() as u16).to_be_bytes());
+            hrr_wire.extend_from_slice(&hrr_hs);
+            if stream.write_all(&hrr_wire).is_err() || stream.flush().is_err() {
+                return;
+            }
+
+            let ch2_hs = loop {
+                let mut hdr2 = [0u8; 5];
+                if stream.read_exact(&mut hdr2).is_err() {
+                    return;
+                }
+                let rlen2 = u16::from_be_bytes([hdr2[3], hdr2[4]]) as usize;
+                let mut payload2 = vec![0u8; rlen2];
+                if stream.read_exact(&mut payload2).is_err() {
+                    return;
+                }
+                if hdr2[0] == 0x16 {
+                    break payload2;
+                }
+            };
+
+            let Some(cli_share) = extract_group_share_from_ch(&ch2_hs, group_code) else {
+                return;
+            };
+
+            let (srv_share, combined_ss) = match group_code {
+                GROUP_SECP256R1_MLKEM768 => {
+                    assert_eq!(cli_share.len(), 65 + 1184);
+                    let cli_pub = P256PublicKey::from_sec1_bytes(&cli_share[..65]).unwrap();
+                    let srv_sk = P256EphemeralSecret::generate();
+                    let srv_pk = P256PublicKey::from(&srv_sk)
+                        .to_sec1_point(false)
+                        .as_bytes()
+                        .to_vec();
+                    let ecdh_ss = srv_sk.diffie_hellman(&cli_pub);
+
+                    let ek = EncapsulationKey::<MlKem768Params>::from_bytes(
+                        cli_share[65..].try_into().unwrap(),
+                    );
+                    let (ct, ml_ss) = ek.encapsulate(&mut OsRng).unwrap();
+                    // RFC 10024 §3: NIST ECDH share/secret FIRST, ML-KEM SECOND
+                    let mut sh = Vec::with_capacity(65 + 1088);
+                    sh.extend_from_slice(&srv_pk);
+                    sh.extend_from_slice(ct.as_slice());
+                    let mut ss = Vec::with_capacity(64);
+                    ss.extend_from_slice(ecdh_ss.raw_secret_bytes());
+                    ss.extend_from_slice(ml_ss.as_slice());
+                    (sh, ss)
+                }
+                GROUP_SECP384R1_MLKEM1024 => {
+                    assert_eq!(cli_share.len(), 97 + 1568);
+                    let cli_pub = P384PublicKey::from_sec1_bytes(&cli_share[..97]).unwrap();
+                    let srv_sk = P384EphemeralSecret::generate();
+                    let srv_pk = P384PublicKey::from(&srv_sk)
+                        .to_sec1_point(false)
+                        .as_bytes()
+                        .to_vec();
+                    let ecdh_ss = srv_sk.diffie_hellman(&cli_pub);
+
+                    let ek = EncapsulationKey::<MlKem1024Params>::from_bytes(
+                        cli_share[97..].try_into().unwrap(),
+                    );
+                    let (ct, ml_ss) = ek.encapsulate(&mut OsRng).unwrap();
+                    // RFC 10024 §3: NIST ECDH share/secret FIRST, ML-KEM SECOND
+                    let mut sh = Vec::with_capacity(97 + 1568);
+                    sh.extend_from_slice(&srv_pk);
+                    sh.extend_from_slice(ct.as_slice());
+                    let mut ss = Vec::with_capacity(80);
+                    ss.extend_from_slice(ecdh_ss.raw_secret_bytes());
+                    ss.extend_from_slice(ml_ss.as_slice());
+                    (sh, ss)
+                }
+                GROUP_MLKEM768 => {
+                    assert_eq!(cli_share.len(), 1184);
+                    let ek = EncapsulationKey::<MlKem768Params>::from_bytes(
+                        cli_share.as_slice().try_into().unwrap(),
+                    );
+                    let (ct, ml_ss) = ek.encapsulate(&mut OsRng).unwrap();
+                    (ct.as_slice().to_vec(), ml_ss.as_slice().to_vec())
+                }
+                GROUP_SECP384R1 => {
+                    assert_eq!(cli_share.len(), 97);
+                    let cli_pub = P384PublicKey::from_sec1_bytes(&cli_share).unwrap();
+                    let srv_sk = P384EphemeralSecret::generate();
+                    let srv_pk = P384PublicKey::from(&srv_sk)
+                        .to_sec1_point(false)
+                        .as_bytes()
+                        .to_vec();
+                    let ecdh_ss = srv_sk.diffie_hellman(&cli_pub);
+                    (srv_pk, ecdh_ss.raw_secret_bytes().to_vec())
+                }
+                _ => unreachable!(),
+            };
+
+            let mut sh2_exts = Vec::new();
+            sh2_exts.extend_from_slice(&[0x00, 0x2B, 0x00, 0x02, 0x03, 0x04]);
+            let ks2_len = (4 + srv_share.len()) as u16;
+            sh2_exts.extend_from_slice(&0x0033_u16.to_be_bytes());
+            sh2_exts.extend_from_slice(&ks2_len.to_be_bytes());
+            sh2_exts.extend_from_slice(&group_code.to_be_bytes());
+            sh2_exts.extend_from_slice(&(srv_share.len() as u16).to_be_bytes());
+            sh2_exts.extend_from_slice(&srv_share);
+
+            let mut sh2_body = Vec::new();
+            sh2_body.extend_from_slice(&[0x03, 0x03]);
+            sh2_body.extend_from_slice(&[0x55; 32]);
+            sh2_body.push(sid.len() as u8);
+            sh2_body.extend_from_slice(&sid);
+            sh2_body.extend_from_slice(&cipher_code.to_be_bytes());
+            sh2_body.push(0x00);
+            sh2_body.extend_from_slice(&(sh2_exts.len() as u16).to_be_bytes());
+            sh2_body.extend_from_slice(&sh2_exts);
+
+            let mut sh2_hs = vec![0x02];
+            let sh2_blen = sh2_body.len();
+            sh2_hs.extend_from_slice(&[
+                ((sh2_blen >> 16) & 0xFF) as u8,
+                ((sh2_blen >> 8) & 0xFF) as u8,
+                (sh2_blen & 0xFF) as u8,
+            ]);
+            sh2_hs.extend_from_slice(&sh2_body);
+
+            let mut plain_hs = vec![0x08, 0x00, 0x00, 0x02, 0x00, 0x00];
+            let clen = cert_der.len();
+            let entry_len = 3 + clen + 2;
+            let msg_len = 1 + 3 + entry_len;
+            plain_hs.push(11);
+            plain_hs.extend_from_slice(&[
+                ((msg_len >> 16) & 0xFF) as u8,
+                ((msg_len >> 8) & 0xFF) as u8,
+                (msg_len & 0xFF) as u8,
+            ]);
+            plain_hs.push(0x00);
+            plain_hs.extend_from_slice(&[
+                ((entry_len >> 16) & 0xFF) as u8,
+                ((entry_len >> 8) & 0xFF) as u8,
+                (entry_len & 0xFF) as u8,
+            ]);
+            plain_hs.extend_from_slice(&[
+                ((clen >> 16) & 0xFF) as u8,
+                ((clen >> 8) & 0xFF) as u8,
+                (clen & 0xFF) as u8,
+            ]);
+            plain_hs.extend_from_slice(&cert_der);
+            plain_hs.extend_from_slice(&[0x00, 0x00]);
+
+            let mut inner = plain_hs;
+            inner.push(0x16);
+            let clen_total = (inner.len() + 16) as u16;
+            let aad = [
+                0x17u8,
+                0x03,
+                0x03,
+                (clen_total >> 8) as u8,
+                (clen_total & 0xFF) as u8,
+            ];
+
+            if cipher_code == 0x1302 {
+                let ch1_hash = Sha384::digest(&ch1_hs);
+                let mut th = Sha384::new();
+                th.update([0xFE, 0x00, 0x00, 48]);
+                th.update(ch1_hash);
+                th.update(&hrr_hs);
+                th.update(&ch2_hs);
+                th.update(&sh2_hs);
+                let transcript_hash = th.finalize();
+
+                let zeros = [0u8; 48];
+                let (_, early_hkdf) = Hkdf::<Sha384>::extract(Some(&zeros), &zeros);
+                let empty_hash = Sha384::digest([]);
+                let derived = hkdf_expand_label_sha384(&early_hkdf, b"derived", &empty_hash, 48);
+                let (_, hs_hkdf) = Hkdf::<Sha384>::extract(Some(&derived), &combined_ss);
+                let s_hs_traffic =
+                    hkdf_expand_label_sha384(&hs_hkdf, b"s hs traffic", &transcript_hash, 48);
+                let s_hkdf = Hkdf::<Sha384>::from_prk(&s_hs_traffic).unwrap();
+                let key = hkdf_expand_label_sha384(&s_hkdf, b"key", &[], 32);
+                let iv = hkdf_expand_label_sha384(&s_hkdf, b"iv", &[], 12);
+                let aead = Aes256Gcm::new_from_slice(&key).unwrap();
+                let nonce_arr: [u8; 12] = iv.try_into().unwrap();
+                let tag = aead
+                    .encrypt_in_place_detached(AesNonce::from_slice(&nonce_arr), &aad, &mut inner)
+                    .unwrap();
+                inner.extend_from_slice(&tag);
+            } else {
+                let ch1_hash = Sha256::digest(&ch1_hs);
+                let mut th = Sha256::new();
+                th.update([0xFE, 0x00, 0x00, 32]);
+                th.update(ch1_hash);
+                th.update(&hrr_hs);
+                th.update(&ch2_hs);
+                th.update(&sh2_hs);
+                let transcript_hash = th.finalize();
+
+                let zeros = [0u8; 32];
+                let (_, early_hkdf) = Hkdf::<Sha256>::extract(Some(&zeros), &zeros);
+                let empty_hash = Sha256::digest([]);
+                let derived = hkdf_expand_label_sha256(&early_hkdf, b"derived", &empty_hash, 32);
+                let (_, hs_hkdf) = Hkdf::<Sha256>::extract(Some(&derived), &combined_ss);
+                let s_hs_traffic =
+                    hkdf_expand_label_sha256(&hs_hkdf, b"s hs traffic", &transcript_hash, 32);
+                let s_hkdf = Hkdf::<Sha256>::from_prk(&s_hs_traffic).unwrap();
+                let key = hkdf_expand_label_sha256(&s_hkdf, b"key", &[], 16);
+                let iv = hkdf_expand_label_sha256(&s_hkdf, b"iv", &[], 12);
+                let aead = Aes128Gcm::new_from_slice(&key).unwrap();
+                let nonce_arr: [u8; 12] = iv.try_into().unwrap();
+                let tag = aead
+                    .encrypt_in_place_detached(AesNonce::from_slice(&nonce_arr), &aad, &mut inner)
+                    .unwrap();
+                inner.extend_from_slice(&tag);
+            }
+
+            let mut sh2_wire = vec![0x16, 0x03, 0x03];
+            sh2_wire.extend_from_slice(&(sh2_hs.len() as u16).to_be_bytes());
+            sh2_wire.extend_from_slice(&sh2_hs);
+            sh2_wire.extend_from_slice(&aad);
+            sh2_wire.extend_from_slice(&inner);
+            let _ = stream.write_all(&sh2_wire);
+            let _ = stream.flush();
+        });
+
+        let rules = RulesEngine::load_embedded().unwrap();
+        let mut limiter = RateLimiter::new(50);
+        let mut findings = Vec::new();
+        let raw_target = addr.to_string();
+        let addrs = [addr];
+
+        let outcome = scan_resolved_target_candidates(
+            &TargetScanRequest {
+                raw_target: &raw_target,
+                sni_host: Some("pqc-reassembly.internal"),
+                candidate_addrs: &addrs,
+                mode: ScanMode::Fast,
+                ip_policy: IpPolicy::AllowEnterprisePrivate,
+                force_ssh: false,
+                timeout: Duration::from_secs(3),
+                max_handshake_bytes: MAX_HANDSHAKE_BYTES,
+            },
+            &mut ScanRuntime {
+                limiter: &mut limiter,
+                epoch: Instant::now(),
+                rules: &rules,
+                findings: &mut findings,
+            },
+        );
+
+        assert_eq!(
+            outcome.connections_used, 1,
+            "{expected_name} HRR must reuse socket"
+        );
+        assert_eq!(outcome.tls_probes.len(), 1);
+        let p = &outcome.tls_probes[0];
+        assert_eq!(p.negotiated_version, "TLS 1.3");
+        assert_eq!(p.negotiated_group.as_deref(), Some(expected_name));
+        assert_eq!(p.pqc_kex_mode, expected_mode);
+        assert_eq!(p.is_pqc_hybrid_kex, expected_pqc_ready);
+        assert_eq!(
+            p.cert_status,
+            CertCollectionStatus::Complete,
+            "expected Complete for {expected_name}, got {:?}",
+            p.cert_status
+        );
+        assert_eq!(p.certificates.len(), 1);
+    }
+}

@@ -936,6 +936,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "p384"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d17b851e6b3e378ab4ecb07fa2ed23f4d15f075735f8fec9fa1e7bdce5f8301f"
+dependencies = [
+ "ecdsa",
+ "elliptic-curve",
+ "fiat-crypto",
+ "primefield",
+ "primeorder",
+]
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1150,6 +1163,7 @@ dependencies = [
  "hkdf 0.12.4",
  "ml-kem",
  "p256",
+ "p384",
  "rand",
  "sentinel-testgen",
  "sentinel-verified",
@@ -1198,6 +1212,7 @@ dependencies = [
  "libc",
  "ml-kem",
  "p256",
+ "p384",
  "rand",
  "sentinel-core",
  "sentinel-rules",

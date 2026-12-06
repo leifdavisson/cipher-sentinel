@@ -101,6 +101,64 @@ fn sha256_hex(bytes: &[u8]) -> String {
     s
 }
 
+/// Looks up NIST CSOR post-quantum OIDs ([FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) ML-KEM,
+/// [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) ML-DSA, and
+/// [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final) SLH-DSA) by dotted OID string.
+/// Returns `(canonical_name, public_key_bits, is_signature_alg)`.
+fn lookup_nist_pqc_oid_str(oid: &str) -> Option<(&'static str, u32, bool)> {
+    match oid {
+        "2.16.840.1.101.3.4.3.17" => Some(("ML-DSA-44", 1312 * 8, true)),
+        "2.16.840.1.101.3.4.3.18" => Some(("ML-DSA-65", 1952 * 8, true)),
+        "2.16.840.1.101.3.4.3.19" => Some(("ML-DSA-87", 2592 * 8, true)),
+        "2.16.840.1.101.3.4.3.20" => Some(("SLH-DSA-SHA2-128s", 256, true)),
+        "2.16.840.1.101.3.4.3.21" => Some(("SLH-DSA-SHA2-128f", 256, true)),
+        "2.16.840.1.101.3.4.3.22" => Some(("SLH-DSA-SHA2-192s", 384, true)),
+        "2.16.840.1.101.3.4.3.23" => Some(("SLH-DSA-SHA2-192f", 384, true)),
+        "2.16.840.1.101.3.4.3.24" => Some(("SLH-DSA-SHA2-256s", 512, true)),
+        "2.16.840.1.101.3.4.3.25" => Some(("SLH-DSA-SHA2-256f", 512, true)),
+        "2.16.840.1.101.3.4.3.26" => Some(("SLH-DSA-SHAKE-128s", 256, true)),
+        "2.16.840.1.101.3.4.3.27" => Some(("SLH-DSA-SHAKE-128f", 256, true)),
+        "2.16.840.1.101.3.4.3.28" => Some(("SLH-DSA-SHAKE-192s", 384, true)),
+        "2.16.840.1.101.3.4.3.29" => Some(("SLH-DSA-SHAKE-192f", 384, true)),
+        "2.16.840.1.101.3.4.3.30" => Some(("SLH-DSA-SHAKE-256s", 512, true)),
+        "2.16.840.1.101.3.4.3.31" => Some(("SLH-DSA-SHAKE-256f", 512, true)),
+        "2.16.840.1.101.3.4.4.1" => Some(("ML-KEM-512", 800 * 8, false)),
+        "2.16.840.1.101.3.4.4.2" => Some(("ML-KEM-768", 1184 * 8, false)),
+        "2.16.840.1.101.3.4.4.3" => Some(("ML-KEM-1024", 1568 * 8, false)),
+        _ => None,
+    }
+}
+
+/// Looks up DER-encoded NIST CSOR post-quantum OIDs (`2.16.840.1.101.3.4.{3,4}.*` ->
+/// `60 86 48 01 65 03 04 {03|04} <arc>`) in unencrypted PKCS#8 `PrivateKeyInfo` headers.
+fn lookup_nist_pqc_der_oid(oid_bytes: &[u8]) -> Option<(&'static str, u32)> {
+    const PREFIX: [u8; 7] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04];
+    if oid_bytes.len() != 9 || oid_bytes[..7] != PREFIX {
+        return None;
+    }
+    match (oid_bytes[7], oid_bytes[8]) {
+        (0x03, 0x11) => Some(("ML-DSA-44", 1312 * 8)),
+        (0x03, 0x12) => Some(("ML-DSA-65", 1952 * 8)),
+        (0x03, 0x13) => Some(("ML-DSA-87", 2592 * 8)),
+        (0x03, 0x14) => Some(("SLH-DSA-SHA2-128s", 256)),
+        (0x03, 0x15) => Some(("SLH-DSA-SHA2-128f", 256)),
+        (0x03, 0x16) => Some(("SLH-DSA-SHA2-192s", 384)),
+        (0x03, 0x17) => Some(("SLH-DSA-SHA2-192f", 384)),
+        (0x03, 0x18) => Some(("SLH-DSA-SHA2-256s", 512)),
+        (0x03, 0x19) => Some(("SLH-DSA-SHA2-256f", 512)),
+        (0x03, 0x1A) => Some(("SLH-DSA-SHAKE-128s", 256)),
+        (0x03, 0x1B) => Some(("SLH-DSA-SHAKE-128f", 256)),
+        (0x03, 0x1C) => Some(("SLH-DSA-SHAKE-192s", 384)),
+        (0x03, 0x1D) => Some(("SLH-DSA-SHAKE-192f", 384)),
+        (0x03, 0x1E) => Some(("SLH-DSA-SHAKE-256s", 512)),
+        (0x03, 0x1F) => Some(("SLH-DSA-SHAKE-256f", 512)),
+        (0x04, 0x01) => Some(("ML-KEM-512", 800 * 8)),
+        (0x04, 0x02) => Some(("ML-KEM-768", 1184 * 8)),
+        (0x04, 0x03) => Some(("ML-KEM-1024", 1568 * 8)),
+        _ => None,
+    }
+}
+
 /// Parses a single DER-encoded X.509 certificate (standalone or local file).
 ///
 /// Without chain context the role comes from the certificate itself: a `CA:TRUE` certificate
@@ -181,29 +239,37 @@ fn inspect_der_certificate_with_position(
             (name.to_string(), bits, None)
         }
         _ => match oid_str.as_str() {
+            "1.3.101.110" => ("X25519".to_string(), Some(256), None),
+            "1.3.101.111" => ("X448".to_string(), Some(448), None),
             "1.3.101.112" => ("Ed25519".to_string(), Some(256), None),
             "1.3.101.113" => ("Ed448".to_string(), Some(456), None),
-            "2.16.840.1.101.3.4.3.17" => ("ML-DSA-44".to_string(), Some(1312 * 8), None),
-            "2.16.840.1.101.3.4.3.18" => ("ML-DSA-65".to_string(), Some(1952 * 8), None),
-            "2.16.840.1.101.3.4.3.19" => ("ML-DSA-87".to_string(), Some(2592 * 8), None),
-            _ => (
-                format!("OID:{oid_str}"),
-                None,
-                Some(format!("Unrecognized SubjectPublicKeyInfo OID {oid_str}")),
-            ),
+            _ => match lookup_nist_pqc_oid_str(&oid_str) {
+                Some((name, bits, _)) => (name.to_string(), Some(bits), None),
+                None => (
+                    format!("OID:{oid_str}"),
+                    None,
+                    Some(format!("Unrecognized SubjectPublicKeyInfo OID {oid_str}")),
+                ),
+            },
         },
     };
 
     let sig_oid = cert.signature_algorithm.algorithm.to_id_string();
     let signature_algorithm = Some(match sig_oid.as_str() {
         "1.2.840.113549.1.1.5" => "SHA1withRSA".to_string(),
+        "1.2.840.113549.1.1.10" => "RSASSA-PSS".to_string(),
         "1.2.840.113549.1.1.11" => "SHA256withRSA".to_string(),
         "1.2.840.113549.1.1.12" => "SHA384withRSA".to_string(),
         "1.2.840.113549.1.1.13" => "SHA512withRSA".to_string(),
         "1.2.840.10045.4.3.2" => "ECDSAwithSHA256".to_string(),
         "1.2.840.10045.4.3.3" => "ECDSAwithSHA384".to_string(),
+        "1.2.840.10045.4.3.4" => "ECDSAwithSHA512".to_string(),
         "1.3.101.112" => "Ed25519".to_string(),
-        _ => sig_oid,
+        "1.3.101.113" => "Ed448".to_string(),
+        _ => match lookup_nist_pqc_oid_str(&sig_oid) {
+            Some((name, _, true)) => name.to_string(),
+            _ => sig_oid,
+        },
     });
 
     let mut san_dns_names = Vec::new();
@@ -687,13 +753,30 @@ fn parse_pkcs8_unencrypted_private_key(der: &[u8]) -> PublicKeyInventory {
                 ..Default::default()
             });
         }
-        // Ed25519 OID: 1.3.101.112 -> 2B 65 70
-        if oid_bytes == [0x2B, 0x65, 0x70] {
+        // RFC 8410 SafeCurves OIDs: 1.3.101.{110=X25519, 111=X448, 112=Ed25519, 113=Ed448}
+        if let [0x2B, 0x65, arc @ (0x6E..=0x71)] = oid_bytes {
+            let (name, bits) = match arc {
+                0x6E => ("X25519", 256),
+                0x6F => ("X448", 448),
+                0x70 => ("Ed25519", 256),
+                0x71 => ("Ed448", 456),
+                _ => unreachable!(),
+            };
             return Ok(PublicKeyInventory {
-                algorithm: "Ed25519".to_string(),
-                key_size_bits: Some(256),
+                algorithm: name.to_string(),
+                key_size_bits: Some(bits),
                 context_kind: KeyContextKind::PrivateKeyFile,
-                subject: Some("PEM PKCS#8 Ed25519 Private Key".to_string()),
+                subject: Some(format!("PEM PKCS#8 {name} Private Key")),
+                ..Default::default()
+            });
+        }
+        // NIST CSOR FIPS 203/204/205 ML-DSA, SLH-DSA, and ML-KEM OIDs
+        if let Some((pqc_name, pqc_bits)) = lookup_nist_pqc_der_oid(oid_bytes) {
+            return Ok(PublicKeyInventory {
+                algorithm: pqc_name.to_string(),
+                key_size_bits: Some(pqc_bits),
+                context_kind: KeyContextKind::PrivateKeyFile,
+                subject: Some(format!("PEM PKCS#8 {pqc_name} Private Key")),
                 ..Default::default()
             });
         }
@@ -1011,5 +1094,156 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("ASN.1 modulus parse failed"));
+    }
+
+    fn build_synthetic_oid_x509_der(
+        spki_oid_bytes: &[u8],
+        pk_len_bytes: usize,
+        sig_oid_bytes: &[u8],
+    ) -> Vec<u8> {
+        use sentinel_testgen::der_tlv;
+        let version = der_tlv(0xA0, &der_tlv(0x02, &[0x02]));
+        let serial = der_tlv(0x02, &[0x01, 0x07]);
+        // RFC 9881 / FIPS 204 & 205: AlgorithmIdentifier parameters MUST be absent
+        let sig_alg = der_tlv(0x30, &der_tlv(0x06, sig_oid_bytes));
+        let cn = der_tlv(
+            0x30,
+            &der_tlv(
+                0x31,
+                &der_tlv(
+                    0x30,
+                    &[
+                        der_tlv(0x06, &[0x55, 0x04, 0x03]).as_slice(),
+                        der_tlv(0x0C, b"pqc.sentinel.internal").as_slice(),
+                    ]
+                    .concat(),
+                ),
+            ),
+        );
+        let validity = der_tlv(
+            0x30,
+            &[
+                der_tlv(0x17, b"260101000000Z").as_slice(),
+                der_tlv(0x17, b"280101000000Z").as_slice(),
+            ]
+            .concat(),
+        );
+        let spki_alg = der_tlv(0x30, &der_tlv(0x06, spki_oid_bytes));
+        let mut bit_str = vec![0x00];
+        bit_str.extend(std::iter::repeat_n(0xAA, pk_len_bytes));
+        let spki = der_tlv(
+            0x30,
+            &[spki_alg.as_slice(), der_tlv(0x03, &bit_str).as_slice()].concat(),
+        );
+        let tbs = der_tlv(
+            0x30,
+            &[
+                version.as_slice(),
+                serial.as_slice(),
+                sig_alg.as_slice(),
+                cn.as_slice(),
+                validity.as_slice(),
+                cn.as_slice(),
+                spki.as_slice(),
+            ]
+            .concat(),
+        );
+        let mut sig_bits = vec![0x00];
+        sig_bits.extend_from_slice(&[0x55; 64]);
+        der_tlv(
+            0x30,
+            &[
+                tbs.as_slice(),
+                sig_alg.as_slice(),
+                der_tlv(0x03, &sig_bits).as_slice(),
+            ]
+            .concat(),
+        )
+    }
+
+    fn build_synthetic_pkcs8_pem(oid_bytes: &[u8]) -> Zeroizing<Vec<u8>> {
+        use sentinel_testgen::der_tlv;
+        let ver = der_tlv(0x02, &[0x00]);
+        let alg = der_tlv(0x30, &der_tlv(0x06, oid_bytes));
+        // Synthetic 32-byte seed OCTET STRING (never a real key)
+        let seed_inner = der_tlv(0x04, &[0x42; 32]);
+        let pk_octet = der_tlv(0x04, &seed_inner);
+        let p8_der = der_tlv(
+            0x30,
+            &[ver.as_slice(), alg.as_slice(), pk_octet.as_slice()].concat(),
+        );
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&p8_der);
+        Zeroizing::new(
+            format!("-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n").into_bytes(),
+        )
+    }
+
+    #[test]
+    fn inspects_mldsa_slhdsa_and_mlkem_x509_spki_signatures_and_pkcs8_headers() {
+        // ML-DSA-65 (2.16.840.1.101.3.4.3.18 -> 60 86 48 01 65 03 04 03 12)
+        let oid_mldsa65 = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12];
+        let mldsa_cert = inspect_der_certificate(&build_synthetic_oid_x509_der(
+            &oid_mldsa65,
+            1952,
+            &oid_mldsa65,
+        ))
+        .unwrap();
+        assert_eq!(mldsa_cert.algorithm, "ML-DSA-65");
+        assert_eq!(mldsa_cert.key_size_bits, Some(15616));
+        assert_eq!(mldsa_cert.signature_algorithm.as_deref(), Some("ML-DSA-65"));
+        assert!(mldsa_cert.parse_note.is_none());
+
+        // SLH-DSA-SHA2-128s (2.16.840.1.101.3.4.3.20 -> 60 86 48 01 65 03 04 03 14)
+        let oid_slh128s = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x14];
+        let slh_cert = inspect_der_certificate(&build_synthetic_oid_x509_der(
+            &oid_slh128s,
+            32,
+            &oid_slh128s,
+        ))
+        .unwrap();
+        assert_eq!(slh_cert.algorithm, "SLH-DSA-SHA2-128s");
+        assert_eq!(slh_cert.key_size_bits, Some(256));
+        assert_eq!(
+            slh_cert.signature_algorithm.as_deref(),
+            Some("SLH-DSA-SHA2-128s")
+        );
+        assert!(slh_cert.parse_note.is_none());
+
+        // ML-KEM-768 SPKI (2.16.840.1.101.3.4.4.2 -> 60 86 48 01 65 03 04 04 02) signed by ML-DSA-65
+        let oid_mlkem768 = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x04, 0x02];
+        let kem_cert = inspect_der_certificate(&build_synthetic_oid_x509_der(
+            &oid_mlkem768,
+            1184,
+            &oid_mldsa65,
+        ))
+        .unwrap();
+        assert_eq!(kem_cert.algorithm, "ML-KEM-768");
+        assert_eq!(kem_cert.key_size_bits, Some(9472));
+        assert_eq!(kem_cert.signature_algorithm.as_deref(), Some("ML-DSA-65"));
+
+        // PKCS#8 ML-DSA-87 (0x13), SLH-DSA-SHAKE-256f (0x1F), ML-KEM-1024 (0x03)
+        let k_mldsa87 = inspect_private_key_header_zeroized(build_synthetic_pkcs8_pem(&[
+            0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13,
+        ]))
+        .unwrap();
+        assert_eq!(k_mldsa87.algorithm, "ML-DSA-87");
+        assert_eq!(k_mldsa87.key_size_bits, Some(20736));
+        assert!(k_mldsa87.parse_note.is_none());
+
+        let k_slh256f = inspect_private_key_header_zeroized(build_synthetic_pkcs8_pem(&[
+            0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x1F,
+        ]))
+        .unwrap();
+        assert_eq!(k_slh256f.algorithm, "SLH-DSA-SHAKE-256f");
+        assert_eq!(k_slh256f.key_size_bits, Some(512));
+        assert!(k_slh256f.parse_note.is_none());
+
+        let k_mlkem1024 = inspect_private_key_header_zeroized(build_synthetic_pkcs8_pem(&[
+            0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x04, 0x03,
+        ]))
+        .unwrap();
+        assert_eq!(k_mlkem1024.algorithm, "ML-KEM-1024");
+        assert_eq!(k_mlkem1024.key_size_bits, Some(12544));
+        assert!(k_mlkem1024.parse_note.is_none());
     }
 }
