@@ -28,6 +28,7 @@ pub struct TomlFileConfig {
     pub max_rps: Option<u32>,
     pub timeout_ms: Option<u64>,
     pub concurrency: Option<usize>,
+    pub max_connections_per_ip: Option<u32>,
     pub allow_private: Option<bool>,
     pub allow_loopback: Option<bool>,
     pub ssh: Option<bool>,
@@ -123,6 +124,10 @@ pub fn resolve_scan_plan(args: ScanArgs) -> Result<ResolvedScanPlan, CliError> {
         allow_loopback: args.allow_loopback || file_cfg.allow_loopback.unwrap_or(false),
         probe_ssh: args.ssh || file_cfg.ssh.unwrap_or(false),
         quiet: args.quiet || file_cfg.quiet.unwrap_or(false),
+        max_connections_per_ip: args
+            .max_connections_per_ip
+            .or(file_cfg.max_connections_per_ip)
+            .map(|n| n.max(1)),
     };
 
     Ok(ResolvedScanPlan {

@@ -6,7 +6,8 @@
 Instructions for AI agents that **run `sentinel` to audit systems** (Part 1) or **modify this repository** (Part 2). Follows the open [AGENTS.md](https://agents.md/) specification.
 
 - **Repository:** <https://github.com/leifdavisson/cipher-sentinel>
-- **License:** [GNU AGPLv3 (`AGPL-3.0-only`)](https://www.gnu.org/licenses/agpl-3.0.html) — every new source file and script must carry `SPDX-License-Identifier: AGPL-3.0-only`.
+- **License:** [GNU AGPLv3 (`AGPL-3.0-only`)](https://www.gnu.org/licenses/agpl-3.0.html) — every new source file, script, and doc must carry `SPDX-License-Identifier: AGPL-3.0-only`, and every Pull Request requires human contributor confirmation of [`CLA.md`](CLA.md) (`AGPL-3.0-only`) before merge.
+- **Companion Agent Files:** [`CLAUDE.md`](CLAUDE.md) (for [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview)) · [`SKILLS.md`](SKILLS.md) · [`agents/README.md`](agents/README.md)
 
 ---
 
@@ -36,32 +37,34 @@ sentinel scan -t example.com:443 -m audit --fail-on high -f json -o gated.json
 
 | Exit Code | Condition | Output File / Stdout Written? |
 |:---------:|-----------|:-----------------------------:|
-| `0` | Scan finished; `--fail-on` was omitted (report-only default), or zero findings met `--fail-on` and every target completed. | Yes |
+| `0` | Scan finished; `--fail-on` was omitted (and at least one requested target or local asset was scanned), or zero findings met `--fail-on` and every target completed. | Yes |
 | `1` | `--fail-on <info\|low\|medium\|high\|critical>` was set and at least one finding met or exceeded that severity. | Yes (flushed before exit) |
 | `2` | Invalid CLI flags or malformed [TOML](https://toml.io/) `--config` file. | No |
-| `3` | Operational or incomplete scan error: unreadable/missing `--local` path (`PermissionDenied` / `OversizedFile`), serialization/write failure, or `--fail-on` active when a target failed, was IP-blocked, or returned `Incomplete` / `StubPending` certificate status without a prior exit-`1` finding. | Yes (unless output I/O itself failed) |
+| `3` | Operational or incomplete scan error: unreadable/missing `--local` path (`PermissionDenied` / `OversizedFile`), serialization/write failure, `--fail-on` active when a target failed/was IP-blocked/returned `Incomplete` or `StubPending` without a prior exit-`1` finding, or (without `--fail-on`) zero requested network targets could be scanned and zero local assets were found. | Yes (unless output I/O itself failed) |
 
 ### 3. Rules for Interpreting Scan Output (Do Not Hallucinate Missing Measurements)
 - **Unknown Key Sizes (`key_size_bits: null`):** Encrypted PEM/PKCS#8 keys and malformed key structures emit `UNVERIFIED-KEY-SIZE-UNKNOWN` (`INFO`) with the reason in `parse_note` / `summary`. Report the key size as unknown; never assume `2048` bits.
 - **Incomplete or Stubbed TLS 1.3 Chains (`cert_status`):** Inspect `target_outcomes[].tls_probes[].cert_status`:
   - `"Complete"`: Full certificate chain parsed.
   - `{"Incomplete": {"reason": "..."}}`: Handshake hit `--timeout-ms` or `MAX_HANDSHAKE_BYTES` (`128 KiB`) mid-`Certificate`. Report as truncated, not "no certificate".
-  - `{"StubPending": {"reason": "..."}}`: Server used [RFC 8879](https://www.rfc-editor.org/rfc/rfc8879.html) `CompressedCertificate`, `secp384r1`, or `0x1304` CCM (`HelloRetryRequest` with `secp256r1` / `X25519` / `X25519MLKEM768` is decrypted natively on a single TCP connection). Protocol, cipher, and group fields remain valid; certificate chain was not decrypted.
+  - `{"StubPending": {"reason": "..."}}`: Server used [RFC 8879](https://www.rfc-editor.org/rfc/rfc8879.html) `CompressedCertificate`, `0x1304` CCM, or an unadvertised curve (`HelloRetryRequest` across `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `MLKEM512/768/1024`, `X25519`, `secp256r1`, and `secp384r1` is decrypted natively on a single TCP connection). Protocol, cipher, and group fields remain valid; certificate chain was not decrypted.
   - `"NotPresented"`: Server finished handshake framing with an empty certificate list.
 - **Multi-Address Targets (`answered_addr`):** When a hostname resolves to multiple IPs (such as `AAAA` + `A`), `sentinel` probes the **first reachable address** within `TargetBudget`, preserves the hostname for TLS SNI, and records the answering `ip:port` in `answered_addr`. Pass explicit `ip:port` targets to audit every replica behind DNS round-robin.
-- **Loopback & Cloud Metadata:** `127.0.0.0/8`, `::1`, `169.254.0.0/16` (cloud IMDS), multicast, and IPv4-mapped IPv6 equivalents are blocked in **all** modes, even with `--allow-private`.
+- **Loopback & Cloud Metadata:** `169.254.0.0/16` (cloud IMDS), Azure WireServer (`168.63.129.16`), Alibaba Cloud metadata (`100.100.100.200`), AWS IPv6 IMDS (`fd00:ec2::254`), multicast, and IPv4-mapped IPv6 equivalents are blocked in **all** modes. Loopback (`127.0.0.0/8`, `::1`) is blocked by default and under `--allow-private`, and permitted only with explicit `--allow-loopback`.
 - **Private Key Handling:** Never read, print, commit, or paste raw private key files (`id_rsa`, `*.key`, `privkey.pem`) into chat logs, issues, or PRs. Let `sentinel scan --local` inspect public headers inside [`zeroize`](https://github.com/RustCrypto/utils/tree/master/zeroize) memory.
 
 ---
 
 ## Part 2: Modifying `cipher-sentinel` as a Coding Agent
 
+> **Mandatory for AI Coding Agents ([Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview), Codex, Antigravity, Cursor, etc.):** All contributions to `cipher-sentinel` must be licensed exclusively under **[GNU AGPLv3 (`AGPL-3.0-only`)](https://www.gnu.org/licenses/agpl-3.0.html)** with `SPDX-License-Identifier: AGPL-3.0-only` headers on every new file. Before opening a Pull Request, **ask the human contributor to confirm [`CLA.md`](CLA.md) (`AGPL-3.0-only`)** and ensure the PR checklist box is checked once confirmed; PRs without confirmed `AGPL-3.0-only` / `CLA.md` attestation cannot be merged. See [`CLAUDE.md`](CLAUDE.md) and [`SKILLS.md`](SKILLS.md).
+
 ### 1. Workspace Crate Map
 
 | Crate | Path | Constraints & Role |
 |-------|------|--------------------|
 | `sentinel-verified` | `crates/sentinel-verified` | `#![no_std]` + `alloc` pure Sans-I/O core verified by [Kani](https://github.com/model-checking/kani) (13 harnesses). Linear permits (`SafeSocketAddr`, `ConnectionPermit`, `ProbeSlot`, `TargetBudget`), `cidr`, `ip_filter`, `rate_limiter`, `tls_wire`, `ssh_wire`. Zero OS/network crates. |
-| `sentinel-core` | `crates/sentinel-core` | Pure-Rust [RustCrypto](https://github.com/RustCrypto) TLS 1.3 `X25519MLKEM768` ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)), [`p256`](https://github.com/RustCrypto/elliptic-curves) (`secp256r1` + single-connection `HelloRetryRequest`), & [`x25519-dalek`](https://github.com/dalek-cryptography/curve25519-dalek) handshake decryptor, [`x509-parser`](https://github.com/rusticata/x509-parser) / PKCS#1 / PKCS#8 / SEC1 key sizing, weak cipher catalog, and [OpenSSH](https://www.openssh.com/) `KEXINIT` parser. |
+| `sentinel-core` | `crates/sentinel-core` | Pure-Rust [RustCrypto](https://github.com/RustCrypto) TLS 1.3 [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html) (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`), [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) `MLKEM512/768/1024`, [`p256`](https://github.com/RustCrypto/elliptic-curves), [`p384`](https://github.com/RustCrypto/elliptic-curves), & [`x25519-dalek`](https://github.com/dalek-cryptography/curve25519-dalek) single-connection HRR handshake decryptor, [`x509-parser`](https://github.com/rusticata/x509-parser) / [FIPS 204 ML-DSA](https://csrc.nist.gov/pubs/fips/204/final) / [FIPS 205 SLH-DSA](https://csrc.nist.gov/pubs/fips/205/final) / PKCS#1 / PKCS#8 / SEC1 key sizing, weak cipher catalog, and [OpenSSH](https://www.openssh.com/) `KEXINIT` parser. |
 | `sentinel-rules` | `crates/sentinel-rules` | Embedded databases (`data/algorithms.json`, `compliance.json`, `breadcrumbs.json`) separating [NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/ipd) (Level 3) from [NSA CNSA 2.0](https://www.nsa.gov/Cybersecurity/Post-Quantum-Cybersecurity-Resources/) (Level 5), context-specific remediation (`X509Certificate` vs `SshHostOrAuthorizedKey` vs `SshKnownHosts` vs `PrivateKeyFile`), and per-`(target, sha256_fingerprint)` cert deduplication. |
 | `sentinel-scanner` | `crates/sentinel-scanner` | Imperative shell: `net_shell.rs` (sole production module allowed `TcpStream`), `engine.rs` (refused vs timeout `<= 2` vs protocol-rejection state machine + dual-stack fallback), and `local_fs.rs` (`O_NOFOLLOW` / Windows reparse-point guards + `Zeroizing<Vec<u8>>`). |
 | `sentinel-output` | `crates/sentinel-output` | [OWASP CycloneDX 1.6 CBOM](https://github.com/CycloneDX/specification), [OASIS SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html), JSON, CSP-locked offline HTML, and terminal serializers. |
@@ -69,7 +72,7 @@ sentinel scan -t example.com:443 -m audit --fail-on high -f json -o gated.json
 | `sentinel-testgen` | `crates/sentinel-testgen` | Internal (`publish = false`) zero-real-key synthetic ASN.1 DER, X.509, PKCS#1, and [OpenSSH](https://www.openssh.com/) fixture builders shared across unit tests, examples, and benchmarks. |
 
 ### 2. Non-Negotiable Architectural & Security Guardrails
-1. **Zero `unsafe` Code:** `[workspace.lints.rust] unsafe_code = "forbid"` is set workspace-wide (`rust-version = "1.85"`). Do not weaken it or add C/[OpenSSL](https://www.openssl.org/) FFI crates.
+1. **Zero `unsafe` Code:** `[workspace.lints.rust] unsafe_code = "forbid"` is set workspace-wide (`rust-version = "1.89"`). Do not weaken it or add C/[OpenSSL](https://www.openssl.org/) FFI crates.
 2. **Capability-Gated Network I/O (`clippy.toml` & `deny.toml`):**
    - `std::net::{TcpStream, TcpListener, UdpSocket}` and `std::process::Command` are compiler-banned in all library/binary production targets outside `crates/sentinel-scanner/src/net_shell.rs`.
    - Every public socket function in `net_shell.rs` must consume `(SafeSocketAddr, ConnectionPermit, ProbeSlot)` by value.
