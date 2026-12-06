@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Self-signed `CA:TRUE` certificates served as the leaf are checked as leaves:** The certificate a server presents at chain index `0` is now always classified `Leaf`, even when it is self-signed or has `CA:TRUE` (`cert_inspector::inspect_der_certificate_in_chain`). Before, such a certificate was classified `RootCa`, so the rules skipped the expiry, SHA-1 signature and hostname checks and reported an RSA-1024 key as `CA-TRUST-WEAK-RSA-1024` (HIGH) instead of `RSA-1024-KEY-OR-CERT` (CRITICAL); the same server with `CA:FALSE` was reported correctly. The rules now decide by chain role, not the `CA:TRUE` flag. Certificates in local trust bundles (`--local`) keep their `RootCa` / `IntermediateCa` role.
+
 ## [0.1.0-beta.1] - 2026-12-05
 
 ### Added
