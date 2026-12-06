@@ -283,12 +283,25 @@ pub fn render_html_report(report: &ScanReport) -> String {
         "  <h2>Findings &amp; Remediation ({})</h2>",
         report.findings.len()
     );
-    if report.findings.is_empty() {
+    let unscanned = report.unscanned_target_count();
+    let total_targets = report.target_outcomes.len();
+    if unscanned > 0 {
+        let what = if report.findings.is_empty() {
+            "No findings, but this is not a clean result."
+        } else {
+            "Their findings are missing."
+        };
+        let _ = writeln!(
+            out,
+            "  <div class=\"card\"><strong>{unscanned} of {total_targets} network target(s) could not be scanned.</strong> {what}</div>"
+        );
+    } else if report.findings.is_empty() {
         let _ = writeln!(
             out,
             "  <div class=\"card\">No cryptographic policy findings detected.</div>"
         );
-    } else {
+    }
+    if !report.findings.is_empty() {
         for f in &report.findings {
             let loc = match f.line {
                 Some(ln) => format!("{}:{ln}", f.location),
@@ -381,5 +394,30 @@ mod tests {
         assert!(!html.contains("<script>"));
         assert!(!html.contains("<img src=x"));
         assert!(html.contains("&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt;"));
+    }
+
+    #[test]
+    fn html_report_does_not_call_an_unscanned_target_clean() {
+        let report = ScanReport {
+            scanned_at: Utc::now(),
+            mode: "fast".to_string(),
+            target_outcomes: vec![sentinel_scanner::engine::TargetScanOutcome {
+                target: "10.0.0.9:443".to_string(),
+                resolved_ip: None,
+                answered_addr: None,
+                connections_used: 1,
+                max_connection_budget: 10,
+                tls_probes: Vec::new(),
+                ssh_probe: None,
+                skipped_or_error: Some("connect timed out".to_string()),
+            }],
+            local_discoveries: Vec::new(),
+            local_skipped: Vec::new(),
+            local_permission_denied_count: 0,
+            findings: Vec::new(),
+        };
+        let html = render_html_report(&report);
+        assert!(!html.contains("No cryptographic policy findings detected."));
+        assert!(html.contains("1 of 1 network target(s) could not be scanned."));
     }
 }

@@ -46,9 +46,9 @@ base64 = "0.22"
 rand = "0.8"
 
 # Pure-Rust cryptographic primitives (Apache-2.0 OR MIT / BSD-3-Clause — 100% AGPL-3.0-only compatible, zero C FFI)
-x25519-dalek = { version = "2.0", features = ["static_secrets"] }
-p256 = { version = "0.13", default-features = false, features = ["ecdh", "arithmetic", "std"] }
-p384 = { version = "0.13", default-features = false, features = ["ecdh", "arithmetic", "std"] }
+x25519-dalek = { version = "3.0", features = ["static_secrets", "getrandom"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "arithmetic", "std"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdh", "arithmetic", "std"] }
 ml-kem = "0.2"
 sha2 = "0.10"
 hkdf = "0.12"

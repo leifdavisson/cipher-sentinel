@@ -24,7 +24,8 @@ use ml_kem::{
     MlKem768Params,
 };
 use p256::ecdh::EphemeralSecret as P256EphemeralSecret;
-use p256::elliptic_curve::sec1::ToEncodedPoint as _;
+use p256::elliptic_curve::sec1::ToSec1Point as _;
+use p256::elliptic_curve::Generate;
 use p256::PublicKey as P256PublicKey;
 use p384::ecdh::EphemeralSecret as P384EphemeralSecret;
 use p384::PublicKey as P384PublicKey;
@@ -61,7 +62,8 @@ pub struct EphemeralClientKeys {
 impl EphemeralClientKeys {
     pub fn generate() -> Self {
         let mut rng = OsRng;
-        let x25519_secret = X25519Secret::random_from_rng(rng);
+        // x25519-dalek 3, p256 0.14, and p384 0.14 use rand_core 0.10; they draw from the OS RNG directly.
+        let x25519_secret = X25519Secret::random();
         let x25519_public = X25519PublicKey::from(&x25519_secret).to_bytes();
 
         let (mlkem768_dk, mlkem768_ek) = MlKem768::generate(&mut rng);
@@ -87,9 +89,9 @@ impl EphemeralClientKeys {
 
     fn ensure_p256(&self) -> &(P256EphemeralSecret, Vec<u8>) {
         self.p256.get_or_init(|| {
-            let sk = P256EphemeralSecret::random(&mut OsRng);
+            let sk = P256EphemeralSecret::generate();
             let pk = P256PublicKey::from(&sk)
-                .to_encoded_point(false)
+                .to_sec1_point(false)
                 .as_bytes()
                 .to_vec();
             (sk, pk)
@@ -98,9 +100,9 @@ impl EphemeralClientKeys {
 
     fn ensure_p384(&self) -> &(P384EphemeralSecret, Vec<u8>) {
         self.p384.get_or_init(|| {
-            let sk = P384EphemeralSecret::random(&mut OsRng);
+            let sk = P384EphemeralSecret::generate();
             let pk = P384PublicKey::from(&sk)
-                .to_encoded_point(false)
+                .to_sec1_point(false)
                 .as_bytes()
                 .to_vec();
             (sk, pk)

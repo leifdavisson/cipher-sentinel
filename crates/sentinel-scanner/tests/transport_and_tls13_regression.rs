@@ -381,7 +381,7 @@ fn spawn_tls13_hybrid_five_record_server_with_delay(
         let mut rng = OsRng;
         let (ct, mlkem_ss) = ek_arr.encapsulate(&mut rng).unwrap();
 
-        let srv_x25519_sec = X25519Secret::random_from_rng(rng);
+        let srv_x25519_sec = X25519Secret::random();
         let srv_x25519_pub = X25519PublicKey::from(&srv_x25519_sec).to_bytes();
         let x25519_ss = srv_x25519_sec.diffie_hellman(&X25519PublicKey::from(cli_x25519_bytes));
 
@@ -719,7 +719,8 @@ fn tls13_certificate_hitting_read_deadline_reports_incomplete_not_empty() {
 #[test]
 fn tls13_hello_retry_request_p256_completes_on_single_connection_and_decrypts_cert() {
     use p256::ecdh::EphemeralSecret as P256EphemeralSecret;
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::elliptic_curve::sec1::ToSec1Point;
+    use p256::elliptic_curve::Generate;
     use p256::PublicKey as P256PublicKey;
     use sentinel_verified::tls_wire::{GROUP_SECP256R1, HELLO_RETRY_REQUEST_RANDOM};
 
@@ -823,9 +824,9 @@ fn tls13_hello_retry_request_p256_completes_on_single_connection_and_decrypts_ce
         };
 
         // 4. Generate server P-256 ephemeral keypair & ECDH shared secret
-        let server_sk = P256EphemeralSecret::random(&mut OsRng);
+        let server_sk = P256EphemeralSecret::generate();
         let server_pk_sec1 = P256PublicKey::from(&server_sk)
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec();
         let shared_secret = server_sk.diffie_hellman(&client_p256_pub);
@@ -995,7 +996,8 @@ fn tls13_hello_retry_request_pqc_hybrids_mlkem_and_p384_decrypt_on_single_connec
     use aes_gcm::Aes256Gcm;
     use ml_kem::MlKem1024Params;
     use p256::ecdh::EphemeralSecret as P256EphemeralSecret;
-    use p256::elliptic_curve::sec1::ToEncodedPoint as _;
+    use p256::elliptic_curve::sec1::ToSec1Point as _;
+    use p256::elliptic_curve::Generate;
     use p256::PublicKey as P256PublicKey;
     use p384::ecdh::EphemeralSecret as P384EphemeralSecret;
     use p384::PublicKey as P384PublicKey;
@@ -1118,9 +1120,9 @@ fn tls13_hello_retry_request_pqc_hybrids_mlkem_and_p384_decrypt_on_single_connec
                 GROUP_SECP256R1_MLKEM768 => {
                     assert_eq!(cli_share.len(), 65 + 1184);
                     let cli_pub = P256PublicKey::from_sec1_bytes(&cli_share[..65]).unwrap();
-                    let srv_sk = P256EphemeralSecret::random(&mut OsRng);
+                    let srv_sk = P256EphemeralSecret::generate();
                     let srv_pk = P256PublicKey::from(&srv_sk)
-                        .to_encoded_point(false)
+                        .to_sec1_point(false)
                         .as_bytes()
                         .to_vec();
                     let ecdh_ss = srv_sk.diffie_hellman(&cli_pub);
@@ -1141,9 +1143,9 @@ fn tls13_hello_retry_request_pqc_hybrids_mlkem_and_p384_decrypt_on_single_connec
                 GROUP_SECP384R1_MLKEM1024 => {
                     assert_eq!(cli_share.len(), 97 + 1568);
                     let cli_pub = P384PublicKey::from_sec1_bytes(&cli_share[..97]).unwrap();
-                    let srv_sk = P384EphemeralSecret::random(&mut OsRng);
+                    let srv_sk = P384EphemeralSecret::generate();
                     let srv_pk = P384PublicKey::from(&srv_sk)
-                        .to_encoded_point(false)
+                        .to_sec1_point(false)
                         .as_bytes()
                         .to_vec();
                     let ecdh_ss = srv_sk.diffie_hellman(&cli_pub);
@@ -1172,9 +1174,9 @@ fn tls13_hello_retry_request_pqc_hybrids_mlkem_and_p384_decrypt_on_single_connec
                 GROUP_SECP384R1 => {
                     assert_eq!(cli_share.len(), 97);
                     let cli_pub = P384PublicKey::from_sec1_bytes(&cli_share).unwrap();
-                    let srv_sk = P384EphemeralSecret::random(&mut OsRng);
+                    let srv_sk = P384EphemeralSecret::generate();
                     let srv_pk = P384PublicKey::from(&srv_sk)
-                        .to_encoded_point(false)
+                        .to_sec1_point(false)
                         .as_bytes()
                         .to_vec();
                     let ecdh_ss = srv_sk.diffie_hellman(&cli_pub);

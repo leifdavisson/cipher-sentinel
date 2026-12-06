@@ -6,7 +6,8 @@
 Instructions for AI agents that **run `sentinel` to audit systems** (Part 1) or **modify this repository** (Part 2). Follows the open [AGENTS.md](https://agents.md/) specification.
 
 - **Repository:** <https://github.com/leifdavisson/cipher-sentinel>
-- **License:** [GNU AGPLv3 (`AGPL-3.0-only`)](https://www.gnu.org/licenses/agpl-3.0.html) — every new source file and script must carry `SPDX-License-Identifier: AGPL-3.0-only`.
+- **License:** [GNU AGPLv3 (`AGPL-3.0-only`)](https://www.gnu.org/licenses/agpl-3.0.html) — every new source file, script, and doc must carry `SPDX-License-Identifier: AGPL-3.0-only`, and every Pull Request requires human contributor confirmation of [`CLA.md`](CLA.md) (`AGPL-3.0-only`) before merge.
+- **Companion Agent Files:** [`CLAUDE.md`](CLAUDE.md) (for [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview)) · [`SKILLS.md`](SKILLS.md) · [`agents/README.md`](agents/README.md)
 
 ---
 
@@ -36,10 +37,10 @@ sentinel scan -t example.com:443 -m audit --fail-on high -f json -o gated.json
 
 | Exit Code | Condition | Output File / Stdout Written? |
 |:---------:|-----------|:-----------------------------:|
-| `0` | Scan finished; `--fail-on` was omitted (report-only default), or zero findings met `--fail-on` and every target completed. | Yes |
+| `0` | Scan finished; `--fail-on` was omitted (and at least one requested target or local asset was scanned), or zero findings met `--fail-on` and every target completed. | Yes |
 | `1` | `--fail-on <info\|low\|medium\|high\|critical>` was set and at least one finding met or exceeded that severity. | Yes (flushed before exit) |
 | `2` | Invalid CLI flags or malformed [TOML](https://toml.io/) `--config` file. | No |
-| `3` | Operational or incomplete scan error: unreadable/missing `--local` path (`PermissionDenied` / `OversizedFile`), serialization/write failure, or `--fail-on` active when a target failed, was IP-blocked, or returned `Incomplete` / `StubPending` certificate status without a prior exit-`1` finding. | Yes (unless output I/O itself failed) |
+| `3` | Operational or incomplete scan error: unreadable/missing `--local` path (`PermissionDenied` / `OversizedFile`), serialization/write failure, `--fail-on` active when a target failed/was IP-blocked/returned `Incomplete` or `StubPending` without a prior exit-`1` finding, or (without `--fail-on`) zero requested network targets could be scanned and zero local assets were found. | Yes (unless output I/O itself failed) |
 
 ### 3. Rules for Interpreting Scan Output (Do Not Hallucinate Missing Measurements)
 - **Unknown Key Sizes (`key_size_bits: null`):** Encrypted PEM/PKCS#8 keys and malformed key structures emit `UNVERIFIED-KEY-SIZE-UNKNOWN` (`INFO`) with the reason in `parse_note` / `summary`. Report the key size as unknown; never assume `2048` bits.
@@ -55,6 +56,8 @@ sentinel scan -t example.com:443 -m audit --fail-on high -f json -o gated.json
 ---
 
 ## Part 2: Modifying `cipher-sentinel` as a Coding Agent
+
+> **Mandatory for AI Coding Agents ([Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview), Codex, Antigravity, Cursor, etc.):** All contributions to `cipher-sentinel` must be licensed exclusively under **[GNU AGPLv3 (`AGPL-3.0-only`)](https://www.gnu.org/licenses/agpl-3.0.html)** with `SPDX-License-Identifier: AGPL-3.0-only` headers on every new file. Before opening a Pull Request, **ask the human contributor to confirm [`CLA.md`](CLA.md) (`AGPL-3.0-only`)** and ensure the PR checklist box is checked once confirmed; PRs without confirmed `AGPL-3.0-only` / `CLA.md` attestation cannot be merged. See [`CLAUDE.md`](CLAUDE.md) and [`SKILLS.md`](SKILLS.md).
 
 ### 1. Workspace Crate Map
 

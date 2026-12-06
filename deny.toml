@@ -8,7 +8,11 @@
 all-features = true
 
 [advisories]
-ignore = []
+ignore = [
+    # chrono is flagged unmaintained and has no fixed release. It only formats and parses
+    # report timestamps (no crypto, no network input). Remove this entry once it is replaced.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no fixed release; used only for report timestamps" },
+]
 
 [licenses]
 confidence-threshold = 0.8

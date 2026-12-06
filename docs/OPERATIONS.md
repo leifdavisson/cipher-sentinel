@@ -34,10 +34,10 @@ By default (when `--fail-on` is omitted), `sentinel scan` operates in **report-o
 
 | Exit Code | Meaning | Output Written? |
 |:---------:|---------|:---------------:|
-| `0` | Scan completed; `--fail-on` omitted OR zero findings `>=` threshold and all targets completed. | Yes |
+| `0` | Scan completed; `--fail-on` omitted (and at least one target or local asset was scanned) OR zero findings `>=` threshold and all targets completed. | Yes |
 | `1` | Policy threshold violation (`>= 1` finding met or exceeded `--fail-on` severity). | **Yes** (flushed before exit) |
 | `2` | CLI argument or TOML configuration file error. | No |
-| `3` | Operational / incomplete scan error (I/O error, or `--fail-on` active when `>= 1` target failed/blocked/truncated without a prior exit-`1` finding). | **Yes** (unless write itself failed) |
+| `3` | Operational / incomplete scan error (I/O error, `--fail-on` active when `>= 1` target failed/blocked/truncated without a prior exit-`1` finding, or without `--fail-on` when zero requested network targets could be scanned and zero local assets were found). | **Yes** (unless write itself failed) |
 
 ---
 
