@@ -36,15 +36,26 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
                 let _ = writeln!(out, "  Status: {err}");
             }
             for p in &t.tls_probes {
+                let pqc_label = match p.pqc_kex_mode {
+                    sentinel_core::cipher_catalog::PqcKexMode::Hybrid => "YES (Hybrid)",
+                    sentinel_core::cipher_catalog::PqcKexMode::PurePqc => "YES (Pure PQC)",
+                    sentinel_core::cipher_catalog::PqcKexMode::None => {
+                        if p.is_pqc_hybrid_kex {
+                            "YES"
+                        } else {
+                            "NO"
+                        }
+                    }
+                };
                 let _ = writeln!(
                     out,
-                    "  [TLS] {} -> {} | Cipher: {} ({:?}) | Group: {} | PQC Hybrid: {}",
+                    "  [TLS] {} -> {} | Cipher: {} ({:?}) | Group: {} | PQC KEX: {}",
                     p.probe_label,
                     p.negotiated_version,
                     p.cipher.iana_name,
                     p.cipher.posture,
                     p.negotiated_group.as_deref().unwrap_or("n/a"),
-                    if p.is_pqc_hybrid_kex { "YES" } else { "NO" }
+                    pqc_label
                 );
                 for c in &p.certificates {
                     let bits_str = c

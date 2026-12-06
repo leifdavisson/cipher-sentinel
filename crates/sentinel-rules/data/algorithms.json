@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-05",
+  "version": "2026-12-06",
   "sources": [
     "NIST IR 8547 (Transition to Post-Quantum Cryptography Standards)",
     "NIST SP 800-131A Rev. 3",
@@ -113,6 +113,54 @@
       ]
     },
     {
+      "name": "SecP256r1MLKEM768",
+      "primitive": "combiner",
+      "nist_quantum_security_level": 3,
+      "cnsa2_approved": false,
+      "key_sizes": [
+        {
+          "bits": 256,
+          "risk": "SAFE",
+          "classical_security_level": 128,
+          "deprecated": null,
+          "disallowed": null,
+          "replacement": null
+        }
+      ]
+    },
+    {
+      "name": "SecP384r1MLKEM1024",
+      "primitive": "combiner",
+      "nist_quantum_security_level": 5,
+      "cnsa2_approved": false,
+      "key_sizes": [
+        {
+          "bits": 384,
+          "risk": "SAFE",
+          "classical_security_level": 192,
+          "deprecated": null,
+          "disallowed": null,
+          "replacement": "Note: Combines P-384 with CNSA 2.0 ML-KEM-1024 (NIST Level 5); pure ML-KEM-1024 is used where strict CNSA 2.0 NSS profile prohibits hybrid ECDH"
+        }
+      ]
+    },
+    {
+      "name": "ML-KEM-512",
+      "primitive": "kem",
+      "nist_quantum_security_level": 1,
+      "cnsa2_approved": false,
+      "key_sizes": [
+        {
+          "bits": 6400,
+          "risk": "PARTIAL",
+          "classical_security_level": 128,
+          "deprecated": null,
+          "disallowed": null,
+          "replacement": "Prefer X25519MLKEM768 / SecP256r1MLKEM768 / ML-KEM-768 (NIST Level 3) or ML-KEM-1024 (CNSA 2.0 Level 5)"
+        }
+      ]
+    },
+    {
       "name": "ML-KEM-768",
       "primitive": "kem",
       "nist_quantum_security_level": 3,
@@ -145,6 +193,22 @@
       ]
     },
     {
+      "name": "ML-DSA-44",
+      "primitive": "signature",
+      "nist_quantum_security_level": 2,
+      "cnsa2_approved": false,
+      "key_sizes": [
+        {
+          "bits": 10496,
+          "risk": "SAFE",
+          "classical_security_level": 128,
+          "deprecated": null,
+          "disallowed": null,
+          "replacement": "Note: Meets NIST FIPS 204 Level 2; prefer ML-DSA-65 (Level 3) or ML-DSA-87 (CNSA 2.0 Level 5) for long-lived PKI"
+        }
+      ]
+    },
+    {
       "name": "ML-DSA-65",
       "primitive": "signature",
       "nist_quantum_security_level": 3,
@@ -168,6 +232,38 @@
       "key_sizes": [
         {
           "bits": 20736,
+          "risk": "SAFE",
+          "classical_security_level": 256,
+          "deprecated": null,
+          "disallowed": null,
+          "replacement": null
+        }
+      ]
+    },
+    {
+      "name": "SLH-DSA",
+      "primitive": "signature",
+      "nist_quantum_security_level": 5,
+      "cnsa2_approved": false,
+      "key_sizes": [
+        {
+          "bits": 256,
+          "risk": "SAFE",
+          "classical_security_level": 128,
+          "deprecated": null,
+          "disallowed": null,
+          "replacement": null
+        },
+        {
+          "bits": 384,
+          "risk": "SAFE",
+          "classical_security_level": 192,
+          "deprecated": null,
+          "disallowed": null,
+          "replacement": null
+        },
+        {
+          "bits": 512,
           "risk": "SAFE",
           "classical_security_level": 256,
           "deprecated": null,

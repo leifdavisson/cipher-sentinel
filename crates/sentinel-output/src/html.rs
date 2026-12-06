@@ -149,7 +149,7 @@ pub fn render_html_report(report: &ScanReport) -> String {
     );
     let _ = writeln!(
         out,
-        "    <div class=\"card\"><div class=\"meta\">PQC Hybrid Ready</div><div class=\"kpi-val\">{pqc_ready_targets} / {total_targets}</div></div>"
+        "    <div class=\"card\"><div class=\"meta\">PQC KEX Ready</div><div class=\"kpi-val\">{pqc_ready_targets} / {total_targets}</div></div>"
     );
     let _ = writeln!(
         out,
@@ -165,7 +165,7 @@ pub fn render_html_report(report: &ScanReport) -> String {
 
     if !report.target_outcomes.is_empty() {
         let _ = writeln!(out, "  <h2>Network Endpoints</h2>");
-        let _ = writeln!(out, "  <table><thead><tr><th>Target</th><th>Answered Address</th><th>Budget</th><th>Protocol &amp; Cipher Observations</th><th>PQC Hybrid</th></tr></thead><tbody>");
+        let _ = writeln!(out, "  <table><thead><tr><th>Target</th><th>Answered Address</th><th>Budget</th><th>Protocol &amp; Cipher Observations</th><th>PQC KEX</th></tr></thead><tbody>");
         for t in &report.target_outcomes {
             let ans = t
                 .answered_addr
@@ -209,11 +209,23 @@ pub fn render_html_report(report: &ScanReport) -> String {
                     ssh.offers_legacy_ssh_rsa
                 );
             }
-            let is_pqc = t.tls_probes.iter().any(|p| p.is_pqc_hybrid_kex)
+            let has_hybrid = t
+                .tls_probes
+                .iter()
+                .any(|p| p.pqc_kex_mode == sentinel_core::cipher_catalog::PqcKexMode::Hybrid)
                 || t.ssh_probe
                     .as_ref()
                     .is_some_and(|s| s.supports_mlkem768x25519 || s.supports_sntrup761x25519);
-            let pqc_badge = if is_pqc {
+            let has_pure_pqc = t
+                .tls_probes
+                .iter()
+                .any(|p| p.pqc_kex_mode == sentinel_core::cipher_catalog::PqcKexMode::PurePqc);
+            let is_pqc = t.tls_probes.iter().any(|p| p.is_pqc_hybrid_kex) || has_hybrid;
+            let pqc_badge = if has_hybrid {
+                "<span class=\"badge sev-ok\">YES (Hybrid)</span>"
+            } else if has_pure_pqc {
+                "<span class=\"badge sev-ok\">YES (Pure)</span>"
+            } else if is_pqc {
                 "<span class=\"badge sev-ok\">YES</span>"
             } else {
                 "<span class=\"badge sev-medium\">NO</span>"
