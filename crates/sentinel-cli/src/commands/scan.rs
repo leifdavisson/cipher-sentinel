@@ -22,6 +22,11 @@ use crate::sandbox;
 
 pub fn evaluate_exit_code(report: &ScanReport, fail_on: Option<Severity>) -> ExitCode {
     let Some(threshold) = fail_on else {
+        // Report-only mode still must not exit `0` when no requested target could be scanned:
+        // an unreachable or blocked host would otherwise look like a clean result to scripts.
+        if report.nothing_was_scanned() {
+            return ExitCode::from(EXIT_OPERATIONAL_OR_INCOMPLETE);
+        }
         return ExitCode::SUCCESS;
     };
 
@@ -30,14 +35,13 @@ pub fn evaluate_exit_code(report: &ScanReport, fail_on: Option<Severity>) -> Exi
     }
 
     let any_incomplete_target = report.target_outcomes.iter().any(|t| {
-        let no_probes_succeeded = t.tls_probes.is_empty() && t.ssh_probe.is_none();
         let has_incomplete_cert = t.tls_probes.iter().any(|p| {
             matches!(
                 p.cert_status,
                 CertCollectionStatus::Incomplete { .. } | CertCollectionStatus::StubPending { .. }
             )
         });
-        (t.skipped_or_error.is_some() && no_probes_succeeded) || has_incomplete_cert
+        t.was_not_scanned() || has_incomplete_cert
     });
 
     let any_incomplete_local = report.local_permission_denied_count > 0
