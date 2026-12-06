@@ -102,15 +102,45 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Parses a single DER-encoded X.509 certificate (standalone or local file).
+///
+/// Without chain context the role comes from the certificate itself: a `CA:TRUE` certificate
+/// in a local trust bundle is classified as `RootCa` / `IntermediateCa`, anything else as `Leaf`.
 pub fn inspect_der_certificate(der: &[u8]) -> Result<PublicKeyInventory, InspectError> {
-    inspect_der_certificate_in_chain(der, 0)
+    inspect_der_certificate_with_position(der, None)
 }
 
-/// Parses a DER-encoded X.509 certificate with its `chain_index` (`0` = server leaf on TLS)
+/// Parses a DER-encoded X.509 certificate with its `chain_index` in a server-presented chain
 /// to classify `Leaf` vs `IntermediateCa` vs `RootCa`.
+///
+/// Index `0` is the end-entity certificate the server authenticates with, so it is always
+/// `Leaf`, even when it is self-signed or carries `CA:TRUE`. Otherwise a misconfigured server
+/// that presents a CA certificate as its own would skip the leaf checks (hostname, expiry,
+/// SHA-1 signature, RSA < 2048).
 pub fn inspect_der_certificate_in_chain(
     der: &[u8],
     chain_index: usize,
+) -> Result<PublicKeyInventory, InspectError> {
+    inspect_der_certificate_with_position(der, Some(chain_index))
+}
+
+fn classify_chain_role(
+    is_ca: bool,
+    self_issued: bool,
+    chain_index: Option<usize>,
+) -> CertChainRole {
+    match chain_index {
+        Some(0) => CertChainRole::Leaf,
+        Some(_) if self_issued => CertChainRole::RootCa,
+        Some(_) => CertChainRole::IntermediateCa,
+        None if is_ca && self_issued => CertChainRole::RootCa,
+        None if is_ca => CertChainRole::IntermediateCa,
+        None => CertChainRole::Leaf,
+    }
+}
+
+fn inspect_der_certificate_with_position(
+    der: &[u8],
+    chain_index: Option<usize>,
 ) -> Result<PublicKeyInventory, InspectError> {
     let (_, cert) =
         X509Certificate::from_der(der).map_err(|e| InspectError::X509Parse(e.to_string()))?;
@@ -202,15 +232,7 @@ pub fn inspect_der_certificate_in_chain(
         .and_then(|cn| cn.as_str().ok())
         .map(String::from);
 
-    let chain_role = if is_ca || chain_index > 0 {
-        if subject_str == issuer_str {
-            CertChainRole::RootCa
-        } else {
-            CertChainRole::IntermediateCa
-        }
-    } else {
-        CertChainRole::Leaf
-    };
+    let chain_role = classify_chain_role(is_ca, subject_str == issuer_str, chain_index);
 
     Ok(PublicKeyInventory {
         algorithm,
@@ -920,6 +942,48 @@ mod tests {
         let root = inspect_der_certificate_in_chain(&root_der, 2).unwrap();
         assert!(root.is_ca);
         assert_eq!(root.chain_role, CertChainRole::RootCa);
+    }
+
+    #[test]
+    fn self_signed_ca_presented_as_server_leaf_is_classified_leaf() {
+        // A server that presents a self-signed `CA:TRUE` certificate as its own end-entity.
+        let der = build_synthetic_x509_der(&SyntheticCertSpec {
+            rsa_bits: 1024,
+            subject_cn: "legacy.example",
+            issuer_cn: "legacy.example",
+            is_ca: true,
+            san_dns_names: &[],
+            use_sha1_sig: true,
+            ..Default::default()
+        });
+
+        let served = inspect_der_certificate_in_chain(&der, 0).unwrap();
+        assert!(served.is_ca);
+        assert_eq!(served.chain_role, CertChainRole::Leaf);
+
+        // The same certificate further up a chain, or in a local trust bundle, is a root.
+        let in_chain = inspect_der_certificate_in_chain(&der, 1).unwrap();
+        assert_eq!(in_chain.chain_role, CertChainRole::RootCa);
+        let local = inspect_der_certificate(&der).unwrap();
+        assert_eq!(local.chain_role, CertChainRole::RootCa);
+
+        // A local non-CA certificate stays a leaf; a local non-self-issued CA is intermediate.
+        let leaf_der = build_synthetic_x509_der(&SyntheticCertSpec::default());
+        assert_eq!(
+            inspect_der_certificate(&leaf_der).unwrap().chain_role,
+            CertChainRole::Leaf
+        );
+        let inter_der = build_synthetic_x509_der(&SyntheticCertSpec {
+            subject_cn: "Example Intermediate CA",
+            issuer_cn: "Example Root CA",
+            is_ca: true,
+            san_dns_names: &[],
+            ..Default::default()
+        });
+        assert_eq!(
+            inspect_der_certificate(&inter_der).unwrap().chain_role,
+            CertChainRole::IntermediateCa
+        );
     }
 
     #[test]
