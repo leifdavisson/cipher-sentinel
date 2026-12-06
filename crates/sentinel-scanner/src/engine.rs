@@ -16,7 +16,7 @@ use sentinel_core::ssh_prober::{
 };
 use sentinel_core::tls_prober::{PreparedTlsProbe, TlsProbeSummary};
 use sentinel_rules::{Finding, RulesEngine};
-use sentinel_verified::ip_filter::IpPolicy;
+use sentinel_verified::ip_filter::{blocked_reason, IpPolicy};
 use sentinel_verified::permits::{ConnectionPermit, SafeSocketAddr, ScanMode, TargetBudget};
 use sentinel_verified::rate_limiter::RateLimiter;
 use sentinel_verified::tls_wire::MAX_HANDSHAKE_BYTES;
@@ -44,6 +44,8 @@ pub struct ScanJobConfig {
     pub timeout_ms: u64,
     pub concurrency: usize,
     pub allow_private: bool,
+    /// Also permit loopback (`127.0.0.0/8`, `::1`); implies `allow_private`.
+    pub allow_loopback: bool,
     pub probe_ssh: bool,
     pub quiet: bool,
 }
@@ -58,6 +60,7 @@ impl Default for ScanJobConfig {
             timeout_ms: 3_000,
             concurrency: 4,
             allow_private: false,
+            allow_loopback: false,
             probe_ssh: false,
             quiet: false,
         }
@@ -173,7 +176,9 @@ impl SharedPacer {
 
 pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, sentinel_rules::RulesError> {
     let rules = RulesEngine::load_embedded()?;
-    let ip_policy = if config.allow_private {
+    let ip_policy = if config.allow_loopback {
+        IpPolicy::AllowEnterprisePrivateAndLoopback
+    } else if config.allow_private {
         IpPolicy::AllowEnterprisePrivate
     } else {
         IpPolicy::PublicOnly
@@ -413,6 +418,9 @@ fn scan_target_with_pacer(
         let blocked_ip = last_blocked
             .map(|a| a.ip().to_string())
             .unwrap_or_else(|| "unknown".to_string());
+        let reason = last_blocked
+            .and_then(|a| blocked_reason(a.ip(), req.ip_policy))
+            .unwrap_or("not allowed by the IP policy");
         return TargetScanOutcome {
             target: req.raw_target.to_string(),
             resolved_ip: Some(blocked_ip.clone()),
@@ -422,7 +430,7 @@ fn scan_target_with_pacer(
             tls_probes: Vec::new(),
             ssh_probe: None,
             skipped_or_error: Some(format!(
-                "Blocked by provable IP safety policy ({blocked_ip}) — pass --allow-private for RFC1918/CGNAT/ULA"
+                "Blocked by provable IP safety policy ({blocked_ip}): {reason}"
             )),
         };
     }

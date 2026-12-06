@@ -59,7 +59,10 @@ pub fn execute(args: ScanArgs) -> Result<ExitCode, CliError> {
     let plan = resolve_scan_plan(args)?;
 
     if plan.job.targets.is_empty() && !plan.job.local_paths.is_empty() {
-        let _sandbox_status = sandbox::apply_local_only_network_sandbox();
+        let sandbox_status = sandbox::apply_local_only_network_sandbox();
+        if !plan.job.quiet {
+            eprintln!("[sentinel] Local-only scan network sandbox: {sandbox_status}");
+        }
     }
 
     let report =

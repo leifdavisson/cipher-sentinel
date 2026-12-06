@@ -206,6 +206,11 @@ fn classify_public_key_primitive(alg: &str) -> (&'static str, u8) {
         "ML-DSA-44" => ("signature", 2),
         "ML-DSA-65" => ("signature", 3),
         "ML-DSA-87" => ("signature", 5),
+        "ML-KEM-512" => ("kem", 1),
+        "ML-KEM-1024" => ("kem", 5),
+        _ if alg.starts_with("SLH-DSA-") && alg.contains("-128") => ("signature", 1),
+        _ if alg.starts_with("SLH-DSA-") && alg.contains("-192") => ("signature", 3),
+        _ if alg.starts_with("SLH-DSA-") && alg.contains("-256") => ("signature", 5),
         "Ed25519" | "Ed448" | "ECDSA" | "ECDSA-P256" | "ECDSA-P384" | "ECDSA-P521" | "DSA" => {
             ("signature", 0)
         }

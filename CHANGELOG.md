@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **`--allow-loopback`** (also `allow_loopback` in the TOML config): scan services on the scanning host itself (`127.0.0.0/8`, `::1`). Implies `--allow-private`. New `IpPolicy::AllowEnterprisePrivateAndLoopback`; link-local and cloud metadata stay blocked.
+- **Post-quantum and Ed448 private keys in `--local` scans:** unencrypted PKCS#8 keys for ML-DSA-44/65/87 (FIPS 204), all twelve SLH-DSA parameter sets (FIPS 205), ML-KEM-512/768/1024 (FIPS 203) and Ed448 are now inventoried by name and size instead of `unrecognized PKCS#8 algorithm OID`. The CBOM gives ML-KEM-512/1024 and SLH-DSA their NIST levels (1/3/5).
+
+### Security
+- **More cloud metadata endpoints blocked under every policy:** Azure WireServer `168.63.129.16`, Alibaba Cloud `100.100.100.200` and AWS IPv6 IMDS `fd00:ec2::254`, in addition to `169.254.0.0/16`. New Kani harness S3c (`prove_metadata_and_link_local_blocked_under_every_policy`), 14 harnesses in total.
+
+### Fixed
+- **Blocked-target messages name the right reason:** every blocked target used to say `pass --allow-private for RFC1918/CGNAT/ULA`, including loopback and metadata addresses and scans where `--allow-private` was already set. The status now says why (`loopback; pass --allow-loopback ...`, `link-local or cloud metadata endpoint; never scanned`, `private ... range; pass --allow-private ...`, or reserved range), via `ip_filter::blocked_reason`.
+- **Landlock status is reported and no longer overstated:** `--local`-only scans now print the network sandbox status on stderr (unless `--quiet`). The landlock crate is best-effort, so `Ok` did not mean enforced; the status now distinguishes fully enforced, partially enforced and not available.
+
 ## [0.1.0-beta.1] - 2026-12-05
 
 ### Added

@@ -95,6 +95,11 @@ pub struct ScanArgs {
     #[arg(long)]
     pub allow_private: bool,
 
+    /// Also permit loopback (127.0.0.0/8, ::1) to scan services on this host; implies --allow-private.
+    /// Link-local and cloud metadata endpoints stay blocked.
+    #[arg(long)]
+    pub allow_loopback: bool,
+
     /// Force SSH banner/KEXINIT probing even when target port != 22
     #[arg(long)]
     pub ssh: bool,

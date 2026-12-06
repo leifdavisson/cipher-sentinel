@@ -675,6 +675,17 @@ fn parse_pkcs8_unencrypted_private_key(der: &[u8]) -> PublicKeyInventory {
                 ..Default::default()
             });
         }
+        // Ed448, ML-DSA (FIPS 204), SLH-DSA (FIPS 205) and ML-KEM (FIPS 203) private keys:
+        // the algorithm OID fixes the parameter set, so no key bytes are decoded.
+        if let Some((name, bits)) = pkcs8_fixed_size_algorithm(oid_bytes) {
+            return Ok(PublicKeyInventory {
+                algorithm: name.to_string(),
+                key_size_bits: Some(bits),
+                context_kind: KeyContextKind::PrivateKeyFile,
+                subject: Some(format!("PEM PKCS#8 {name} Private Key")),
+                ..Default::default()
+            });
+        }
         // id-ecPublicKey OID: 1.2.840.10045.2.1 -> 2A 86 48 CE 3D 02 01
         if oid_bytes == [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01] {
             if let Ok((0x06, curve_oid, _)) = read_der_tlv(alg_params) {
@@ -710,6 +721,46 @@ fn parse_pkcs8_unencrypted_private_key(der: &[u8]) -> PublicKeyInventory {
 }
 
 const OID_RSA_ENCRYPTION: [u8; 9] = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01];
+
+/// DER prefix of the NIST algorithm arc `2.16.840.1.101.3.4` (`60 86 48 01 65 03 04`).
+const OID_NIST_ALGS_PREFIX: [u8; 7] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04];
+
+/// Maps a PKCS#8 `AlgorithmIdentifier` OID whose parameter set is fixed by the OID to the
+/// algorithm name and the public key size in bits, matching how X.509 SPKIs are reported
+/// (`ML-DSA-65` = 1952-byte public key, and so on).
+fn pkcs8_fixed_size_algorithm(oid: &[u8]) -> Option<(&'static str, u32)> {
+    if oid == [0x2B, 0x65, 0x71] {
+        return Some(("Ed448", 456)); // 1.3.101.113 (RFC 8410)
+    }
+    let (arc, rest) = oid.split_at_checked(OID_NIST_ALGS_PREFIX.len())?;
+    if arc != OID_NIST_ALGS_PREFIX {
+        return None;
+    }
+    Some(match rest {
+        // 2.16.840.1.101.3.4.3.17..19: ML-DSA (FIPS 204)
+        [0x03, 0x11] => ("ML-DSA-44", 1312 * 8),
+        [0x03, 0x12] => ("ML-DSA-65", 1952 * 8),
+        [0x03, 0x13] => ("ML-DSA-87", 2592 * 8),
+        // 2.16.840.1.101.3.4.3.20..31: SLH-DSA (FIPS 205)
+        [0x03, 0x14] => ("SLH-DSA-SHA2-128s", 32 * 8),
+        [0x03, 0x15] => ("SLH-DSA-SHA2-128f", 32 * 8),
+        [0x03, 0x16] => ("SLH-DSA-SHA2-192s", 48 * 8),
+        [0x03, 0x17] => ("SLH-DSA-SHA2-192f", 48 * 8),
+        [0x03, 0x18] => ("SLH-DSA-SHA2-256s", 64 * 8),
+        [0x03, 0x19] => ("SLH-DSA-SHA2-256f", 64 * 8),
+        [0x03, 0x1A] => ("SLH-DSA-SHAKE-128s", 32 * 8),
+        [0x03, 0x1B] => ("SLH-DSA-SHAKE-128f", 32 * 8),
+        [0x03, 0x1C] => ("SLH-DSA-SHAKE-192s", 48 * 8),
+        [0x03, 0x1D] => ("SLH-DSA-SHAKE-192f", 48 * 8),
+        [0x03, 0x1E] => ("SLH-DSA-SHAKE-256s", 64 * 8),
+        [0x03, 0x1F] => ("SLH-DSA-SHAKE-256f", 64 * 8),
+        // 2.16.840.1.101.3.4.4.1..3: ML-KEM (FIPS 203), encapsulation key size
+        [0x04, 0x01] => ("ML-KEM-512", 800 * 8),
+        [0x04, 0x02] => ("ML-KEM-768", 1184 * 8),
+        [0x04, 0x03] => ("ML-KEM-1024", 1568 * 8),
+        _ => return None,
+    })
+}
 
 /// Parses RFC 5915 SEC1 `ECPrivateKey ::= SEQUENCE { version INTEGER, privateKey OCTET STRING, [0] EXPLICIT OID OPTIONAL, ... }`.
 fn parse_sec1_ec_private_key(der: &[u8]) -> PublicKeyInventory {
@@ -920,6 +971,43 @@ mod tests {
         let root = inspect_der_certificate_in_chain(&root_der, 2).unwrap();
         assert!(root.is_ca);
         assert_eq!(root.chain_role, CertChainRole::RootCa);
+    }
+
+    /// A minimal PKCS#8 `PrivateKeyInfo` PEM with the given algorithm OID and dummy key bytes.
+    fn synthetic_pkcs8_pem(oid: &[u8]) -> Zeroizing<Vec<u8>> {
+        use base64::Engine as _;
+        use sentinel_testgen::der_tlv;
+        let mut body = der_tlv(0x02, &[0x00]);
+        body.extend_from_slice(&der_tlv(0x30, &der_tlv(0x06, oid)));
+        body.extend_from_slice(&der_tlv(0x04, &der_tlv(0x04, &[0x5A; 32])));
+        let der = der_tlv(0x30, &body);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+        Zeroizing::new(
+            format!("-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n").into_bytes(),
+        )
+    }
+
+    #[test]
+    fn recognises_pqc_and_ed448_pkcs8_private_keys() {
+        let nist = |a: u8, b: u8| vec![0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, a, b];
+        for (oid, name, bits) in [
+            (vec![0x2B, 0x65, 0x71], "Ed448", 456),
+            (nist(0x03, 0x12), "ML-DSA-65", 1952 * 8),
+            (nist(0x03, 0x13), "ML-DSA-87", 2592 * 8),
+            (nist(0x03, 0x14), "SLH-DSA-SHA2-128s", 256),
+            (nist(0x03, 0x1F), "SLH-DSA-SHAKE-256f", 512),
+            (nist(0x04, 0x02), "ML-KEM-768", 1184 * 8),
+            (nist(0x04, 0x03), "ML-KEM-1024", 1568 * 8),
+        ] {
+            let info = inspect_private_key_header_zeroized(synthetic_pkcs8_pem(&oid)).unwrap();
+            assert_eq!(info.algorithm, name);
+            assert_eq!(info.key_size_bits, Some(bits), "{name}");
+            assert!(info.parse_note.is_none(), "{name}: {:?}", info.parse_note);
+        }
+        // An unknown OID in the same arc is still reported as unrecognised, not guessed.
+        let unknown =
+            inspect_private_key_header_zeroized(synthetic_pkcs8_pem(&nist(0x03, 0x7F))).unwrap();
+        assert_eq!(unknown.key_size_bits, None);
     }
 
     #[test]
