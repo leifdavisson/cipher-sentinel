@@ -36,10 +36,10 @@ sentinel scan -t example.com:443 -m audit --fail-on high -f json -o gated.json
 
 | Exit Code | Condition | Output File / Stdout Written? |
 |:---------:|-----------|:-----------------------------:|
-| `0` | Scan finished; `--fail-on` was omitted (report-only default), or zero findings met `--fail-on` and every target completed. | Yes |
+| `0` | Scan finished; `--fail-on` was omitted (and at least one requested target or local asset was scanned), or zero findings met `--fail-on` and every target completed. | Yes |
 | `1` | `--fail-on <info\|low\|medium\|high\|critical>` was set and at least one finding met or exceeded that severity. | Yes (flushed before exit) |
 | `2` | Invalid CLI flags or malformed [TOML](https://toml.io/) `--config` file. | No |
-| `3` | Operational or incomplete scan error: unreadable/missing `--local` path (`PermissionDenied` / `OversizedFile`), serialization/write failure, or `--fail-on` active when a target failed, was IP-blocked, or returned `Incomplete` / `StubPending` certificate status without a prior exit-`1` finding. | Yes (unless output I/O itself failed) |
+| `3` | Operational or incomplete scan error: unreadable/missing `--local` path (`PermissionDenied` / `OversizedFile`), serialization/write failure, `--fail-on` active when a target failed/was IP-blocked/returned `Incomplete` or `StubPending` without a prior exit-`1` finding, or (without `--fail-on`) zero requested network targets could be scanned and zero local assets were found. | Yes (unless output I/O itself failed) |
 
 ### 3. Rules for Interpreting Scan Output (Do Not Hallucinate Missing Measurements)
 - **Unknown Key Sizes (`key_size_bits: null`):** Encrypted PEM/PKCS#8 keys and malformed key structures emit `UNVERIFIED-KEY-SIZE-UNKNOWN` (`INFO`) with the reason in `parse_note` / `summary`. Report the key size as unknown; never assume `2048` bits.
