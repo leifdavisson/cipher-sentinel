@@ -17,7 +17,8 @@ use hkdf::Hkdf;
 use ml_kem::kem::{Decapsulate, DecapsulationKey};
 use ml_kem::{EncodedSizeUser, KemCore, MlKem768, MlKem768Params};
 use p256::ecdh::EphemeralSecret as P256EphemeralSecret;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
+use p256::elliptic_curve::Generate;
 use p256::PublicKey as P256PublicKey;
 use rand::rngs::OsRng;
 use sentinel_verified::tls_wire::{
@@ -45,12 +46,13 @@ pub struct EphemeralClientKeys {
 impl EphemeralClientKeys {
     pub fn generate() -> Self {
         let mut rng = OsRng;
-        let x25519_secret = X25519Secret::random_from_rng(rng);
+        // x25519-dalek 3 and p256 0.14 use rand_core 0.10; both draw from the OS RNG directly.
+        let x25519_secret = X25519Secret::random();
         let x25519_public = X25519PublicKey::from(&x25519_secret).to_bytes();
 
-        let p256_secret = P256EphemeralSecret::random(&mut rng);
+        let p256_secret = P256EphemeralSecret::generate();
         let p256_public_sec1 = P256PublicKey::from(&p256_secret)
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec();
 

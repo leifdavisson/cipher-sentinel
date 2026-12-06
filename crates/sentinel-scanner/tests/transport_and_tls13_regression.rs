@@ -381,7 +381,7 @@ fn spawn_tls13_hybrid_five_record_server_with_delay(
         let mut rng = OsRng;
         let (ct, mlkem_ss) = ek_arr.encapsulate(&mut rng).unwrap();
 
-        let srv_x25519_sec = X25519Secret::random_from_rng(rng);
+        let srv_x25519_sec = X25519Secret::random();
         let srv_x25519_pub = X25519PublicKey::from(&srv_x25519_sec).to_bytes();
         let x25519_ss = srv_x25519_sec.diffie_hellman(&X25519PublicKey::from(cli_x25519_bytes));
 
@@ -719,7 +719,8 @@ fn tls13_certificate_hitting_read_deadline_reports_incomplete_not_empty() {
 #[test]
 fn tls13_hello_retry_request_p256_completes_on_single_connection_and_decrypts_cert() {
     use p256::ecdh::EphemeralSecret as P256EphemeralSecret;
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use p256::elliptic_curve::sec1::ToSec1Point;
+    use p256::elliptic_curve::Generate;
     use p256::PublicKey as P256PublicKey;
     use sentinel_verified::tls_wire::{GROUP_SECP256R1, HELLO_RETRY_REQUEST_RANDOM};
 
@@ -823,9 +824,9 @@ fn tls13_hello_retry_request_p256_completes_on_single_connection_and_decrypts_ce
         };
 
         // 4. Generate server P-256 ephemeral keypair & ECDH shared secret
-        let server_sk = P256EphemeralSecret::random(&mut OsRng);
+        let server_sk = P256EphemeralSecret::generate();
         let server_pk_sec1 = P256PublicKey::from(&server_sk)
-            .to_encoded_point(false)
+            .to_sec1_point(false)
             .as_bytes()
             .to_vec();
         let shared_secret = server_sk.diffie_hellman(&client_p256_pub);
