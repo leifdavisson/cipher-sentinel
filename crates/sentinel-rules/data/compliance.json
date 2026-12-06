@@ -63,6 +63,23 @@
       ]
     },
     {
+      "finding_id": "TLS-PQC-LEVEL1-MLKEM512",
+      "frameworks": [
+        {
+          "framework": "NIST FIPS 203 / NIST IR 8547",
+          "status": "BELOW_RECOMMENDED_LEVEL3",
+          "deadline": "2030-12-31",
+          "citation": "FIPS 203 Table 2 & RFC 10024 (Prefer ML-KEM-768 Category 3 or ML-KEM-1024 Category 5 over Category 1 ML-KEM-512 for general TLS)"
+        },
+        {
+          "framework": "NSA CNSA 2.0 (Networking)",
+          "status": "NON-COMPLIANT",
+          "deadline": "2030-12-31",
+          "citation": "CNSA 2.0 requires ML-KEM-1024 (Category 5); ML-KEM-512 (Category 1) is insufficient"
+        }
+      ]
+    },
+    {
       "finding_id": "RSA-CERT-ECDSA-MIGRATION",
       "frameworks": [
         {

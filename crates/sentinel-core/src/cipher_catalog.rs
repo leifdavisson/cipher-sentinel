@@ -1,7 +1,11 @@
 // Copyright (C) 2026 Cipher Sentinel Contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use sentinel_verified::tls_wire::Tls12KeyExchangeAlg;
+use sentinel_verified::tls_wire::{
+    Tls12KeyExchangeAlg, GROUP_MLKEM1024, GROUP_MLKEM512, GROUP_MLKEM768, GROUP_SECP256R1,
+    GROUP_SECP256R1_MLKEM768, GROUP_SECP384R1, GROUP_SECP384R1_MLKEM1024, GROUP_X25519,
+    GROUP_X25519_MLKEM768,
+};
 use serde::{Deserialize, Serialize};
 
 /// Classification of a TLS cipher suite's cryptographic posture.
@@ -282,24 +286,66 @@ pub fn format_tls_version(ver: u16) -> &'static str {
     }
 }
 
-pub fn format_named_group(group: u16) -> &'static str {
-    match group {
-        0x11EC => "X25519MLKEM768",
-        0x11EB => "SecP256r1MLKEM768",
-        0x11ED => "SecP384r1MLKEM1024",
-        0x6399 => "X25519Kyber768Draft00",
-        0x001D => "X25519",
-        0x001E => "X448",
-        0x0017 => "secp256r1",
-        0x0018 => "secp384r1",
-        0x0019 => "secp521r1",
-        0x0015 => "secp224r1",
-        0x0013 => "secp192r1",
-        0x0100 => "ffdhe2048",
-        0x0101 => "ffdhe3072",
-        0x0102 => "ffdhe4096",
-        _ => "UnknownGroup",
+/// Post-quantum key-exchange mode negotiated on a TLS probe.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PqcKexMode {
+    /// Classical ECDHE / FFDHE / Static-RSA (`nist_quantum_level == 0`).
+    #[default]
+    None,
+    /// Post-Quantum / Traditional (PQ/T) hybrid combiner (RFC 10024 / X25519Kyber768Draft00).
+    Hybrid,
+    /// Standalone pure post-quantum KEM (`MLKEM512`, `MLKEM768`, `MLKEM1024`, `draft-ietf-tls-mlkem`).
+    PurePqc,
+}
+
+/// Canonical metadata for a TLS `NamedGroup` codepoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamedGroupInfo {
+    pub code: u16,
+    pub iana_name: &'static str,
+    pub pqc_mode: PqcKexMode,
+    pub nist_quantum_level: u8,
+}
+
+/// Single source of truth mapping TLS `NamedGroup` codepoints to their IANA name, PQC mode, and NIST quantum security level.
+pub const fn describe_named_group(group: u16) -> NamedGroupInfo {
+    let (iana_name, pqc_mode, nist_quantum_level) = match group {
+        GROUP_X25519_MLKEM768 => ("X25519MLKEM768", PqcKexMode::Hybrid, 3),
+        GROUP_SECP256R1_MLKEM768 => ("SecP256r1MLKEM768", PqcKexMode::Hybrid, 3),
+        GROUP_SECP384R1_MLKEM1024 => ("SecP384r1MLKEM1024", PqcKexMode::Hybrid, 5),
+        0x6399 => ("X25519Kyber768Draft00", PqcKexMode::Hybrid, 3),
+        GROUP_MLKEM512 => ("MLKEM512", PqcKexMode::PurePqc, 1),
+        GROUP_MLKEM768 => ("MLKEM768", PqcKexMode::PurePqc, 3),
+        GROUP_MLKEM1024 => ("MLKEM1024", PqcKexMode::PurePqc, 5),
+        GROUP_X25519 => ("X25519", PqcKexMode::None, 0),
+        0x001E => ("X448", PqcKexMode::None, 0),
+        GROUP_SECP256R1 => ("secp256r1", PqcKexMode::None, 0),
+        GROUP_SECP384R1 => ("secp384r1", PqcKexMode::None, 0),
+        0x0019 => ("secp521r1", PqcKexMode::None, 0),
+        0x0015 => ("secp224r1", PqcKexMode::None, 0),
+        0x0013 => ("secp192r1", PqcKexMode::None, 0),
+        0x0100 => ("ffdhe2048", PqcKexMode::None, 0),
+        0x0101 => ("ffdhe3072", PqcKexMode::None, 0),
+        0x0102 => ("ffdhe4096", PqcKexMode::None, 0),
+        _ => ("UnknownGroup", PqcKexMode::None, 0),
+    };
+    NamedGroupInfo {
+        code: group,
+        iana_name,
+        pqc_mode,
+        nist_quantum_level,
     }
+}
+
+/// TLS `NamedGroup` codes whose key exchange resists a quantum attacker: RFC 10024 / X448 hybrids
+/// and pure ML-KEM (`MLKEM512`, `MLKEM768`, `MLKEM1024`, `draft-ietf-tls-mlkem`).
+pub const fn is_pqc_kex_group(group: u16) -> bool {
+    !matches!(describe_named_group(group).pqc_mode, PqcKexMode::None)
+}
+
+pub const fn format_named_group(group: u16) -> &'static str {
+    describe_named_group(group).iana_name
 }
 
 /// Bounded cipher probe group executed in `--mode extensive` (`<= MAX_EXTENSIVE_PROBES` total).

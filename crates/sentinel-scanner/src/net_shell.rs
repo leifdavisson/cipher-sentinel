@@ -31,8 +31,13 @@ pub enum NetShellError {
     ConnectTimedOut(std::io::Error),
     #[error("TCP network/host unreachable: {0}")]
     ConnectUnreachable(std::io::Error),
-    #[error("post-connect handshake I/O closed or timed out: {0}")]
+    #[error("post-connect handshake I/O error: {0}")]
     PostConnectIo(std::io::Error),
+    /// The TCP connection was accepted but the server sent nothing before the read timeout.
+    #[error(
+        "timed out: server accepted the TCP connection but sent no reply within {waited_ms} ms"
+    )]
+    NoReplyTimeout { waited_ms: u128 },
     #[error("TLS wire deframing error: {0:?}")]
     Wire(WireError),
 }
@@ -47,6 +52,12 @@ impl NetShellError {
 
     pub const fn is_connect_timeout(&self) -> bool {
         matches!(self, NetShellError::ConnectTimedOut(_))
+    }
+
+    /// `true` when the server accepted the connection but stayed silent until the timeout.
+    /// Further probes to it would only wait out the same timeout again.
+    pub const fn is_silent_server(&self) -> bool {
+        matches!(self, NetShellError::NoReplyTimeout { .. })
     }
 }
 
@@ -118,8 +129,12 @@ pub fn exchange_tls_probe_bounded(
                     deframer.total_ingested(),
                     records.len()
                 ));
+                break;
             }
-            break;
+            early_probe_transport_exit(stream);
+            return Err(NetShellError::NoReplyTimeout {
+                waited_ms: timeout.as_millis(),
+            });
         }
         stream
             .set_read_timeout(Some(remaining))
@@ -204,7 +219,9 @@ pub fn exchange_tls_probe_bounded(
                     break;
                 }
                 early_probe_transport_exit(stream);
-                return Err(NetShellError::PostConnectIo(e));
+                return Err(NetShellError::NoReplyTimeout {
+                    waited_ms: timeout.as_millis(),
+                });
             }
             Err(e) => {
                 if !records.is_empty() {
@@ -293,7 +310,9 @@ pub fn exchange_ssh_kexinit(
                     break;
                 }
                 early_probe_transport_exit(stream);
-                return Err(NetShellError::PostConnectIo(e));
+                return Err(NetShellError::NoReplyTimeout {
+                    waited_ms: timeout.as_millis(),
+                });
             }
             Err(e) => {
                 if !out.is_empty() {

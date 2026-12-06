@@ -10,11 +10,33 @@ pub const MAX_HANDSHAKE_BYTES: usize = 131_072;
 /// Maximum TLS record payload length per RFC 8446 §5.1 (`16384 + 256` ciphertext overhead).
 pub const MAX_TLS_RECORD_LEN: usize = 16_640;
 
-/// Named group codepoints (IANA TLS Supported Groups Registry / RFC 10024).
+/// Named group codepoints (IANA TLS Supported Groups Registry / RFC 10024 / draft-ietf-tls-mlkem).
+pub const GROUP_MLKEM512: u16 = 0x0200;
+pub const GROUP_MLKEM768: u16 = 0x0201;
+pub const GROUP_MLKEM1024: u16 = 0x0202;
+pub const GROUP_SECP256R1_MLKEM768: u16 = 0x11EB;
 pub const GROUP_X25519_MLKEM768: u16 = 0x11EC;
+pub const GROUP_SECP384R1_MLKEM1024: u16 = 0x11ED;
 pub const GROUP_X25519: u16 = 0x001D;
 pub const GROUP_SECP256R1: u16 = 0x0017;
 pub const GROUP_SECP384R1: u16 = 0x0018;
+
+/// TLS 1.3 post-quantum SignatureScheme codepoints (draft-ietf-tls-mldsa & draft-reddy-tls-slhdsa).
+pub const SIG_MLDSA44: u16 = 0x0904;
+pub const SIG_MLDSA65: u16 = 0x0905;
+pub const SIG_MLDSA87: u16 = 0x0906;
+pub const SIG_SLHDSA_SHA2_128S: u16 = 0x0911;
+pub const SIG_SLHDSA_SHA2_128F: u16 = 0x0912;
+pub const SIG_SLHDSA_SHA2_192S: u16 = 0x0913;
+pub const SIG_SLHDSA_SHA2_192F: u16 = 0x0914;
+pub const SIG_SLHDSA_SHA2_256S: u16 = 0x0915;
+pub const SIG_SLHDSA_SHA2_256F: u16 = 0x0916;
+pub const SIG_SLHDSA_SHAKE_128S: u16 = 0x0917;
+pub const SIG_SLHDSA_SHAKE_128F: u16 = 0x0918;
+pub const SIG_SLHDSA_SHAKE_192S: u16 = 0x0919;
+pub const SIG_SLHDSA_SHAKE_192F: u16 = 0x091A;
+pub const SIG_SLHDSA_SHAKE_256S: u16 = 0x091B;
+pub const SIG_SLHDSA_SHAKE_256F: u16 = 0x091C;
 
 /// SHA-256 of `"HelloRetryRequest"` stored in `ServerHello.random` per RFC 8446 §4.1.3.
 pub const HELLO_RETRY_REQUEST_RANDOM: [u8; 32] = [
