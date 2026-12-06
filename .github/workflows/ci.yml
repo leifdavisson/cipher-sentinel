@@ -57,6 +57,18 @@ jobs:
             echo "Runner has no IPv6 default route; skipping external IPv6 probe."
           fi
 
+  msrv:
+    # Keep in step with `rust-version` in Cargo.toml. Fails when a dependency in Cargo.lock
+    # (or new code) needs a newer compiler than the one the project promises.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.89
+      - name: Check that rust-version in Cargo.toml matches this job
+        run: grep -qx 'rust-version = "1.89"' Cargo.toml
+      - run: cargo check --workspace --all-targets --locked
+      - run: cargo test --workspace --locked
+
   license-and-dep-audit:
     runs-on: ubuntu-latest
     steps:
