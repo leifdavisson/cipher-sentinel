@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0-beta.1-rc.1] - 2026-12-05
+## [0.1.0-beta.1] - 2026-12-05
 
 ### Added
 - **Single-Connection TLS 1.3 `HelloRetryRequest` & FIPS `P-256` (`secp256r1`) Certificate Decryption:** Implemented [RFC 8446 §4.1.4](https://www.rfc-editor.org/rfc/rfc8446#section-4.1.4) + [§4.4.1](https://www.rfc-editor.org/rfc/rfc8446#section-4.4.1) synthetic `message_hash` (`[0xFE, 0x00, 0x00, HashLen] || Hash(CH1)`) transcript key derivation, `cookie` (`0x002C`) echo, and pure-Rust [`p256`](https://github.com/RustCrypto/elliptic-curves) ECDHE decryption on the **same TCP socket** (`connections_used == 1`), verified live against [OpenSSL 3](https://www.openssl.org/) `s_server -tls1_3 -curves P-256` over kernel IPv6 (`[3fff:172:20:20::1]`).
