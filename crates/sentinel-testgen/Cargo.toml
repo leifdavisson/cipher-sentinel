@@ -1,0 +1,19 @@
+# Copyright (C) 2026 Cipher Sentinel Contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+[package]
+name = "sentinel-testgen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Pure-Rust synthetic ASN.1 DER, X.509, PKCS#1, SEC1, and OpenSSH test-fixture builders (zero real key material)"
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+zeroize.workspace = true

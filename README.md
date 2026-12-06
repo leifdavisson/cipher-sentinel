@@ -64,8 +64,8 @@ sentinel scan --target pq.cloudflareresearch.com:443 --mode fast
 # Audit mode: <= 3 connections (adds TLS 1.2 static-RSA acceptance probe + emits CycloneDX 1.6 CBOM)
 sentinel scan --target example.com:443 --mode audit --format cbom -o cbom.json
 
-# Extensive mode: <= 12 connections (sweeps SSLv3/TLS1.0/1.1, 3DES, RC4, NULL/EXPORT, CBC, static-RSA)
-sentinel scan --target legacy.internal.example:443 --mode extensive --allow-private
+# Extensive mode across multiple hosts with bounded concurrency (-j 4) and opt-in CI threshold gating
+sentinel scan --target host1.internal:443 --target ssh://host2.internal:22 --mode extensive --concurrency 4 --allow-private --fail-on high
 
 # SSH audit (port 22 or --ssh): checks mlkem768x25519-sha256 & ssh-ed25519 vs legacy ssh-rsa
 sentinel scan --target git.example.com:22 --mode audit
@@ -88,7 +88,7 @@ docker run --rm --network=none --read-only --cap-drop=ALL \
 ## Contributing & Open Roadmap (Sprint 2+)
 
 We welcome contributors! Good first areas for collaborators:
-- **TLS 1.3 Edge-Case Stubs (`crates/sentinel-core/src/tls13_decrypt.rs`):** Completing 2-step `HelloRetryRequest` negotiation, [RFC 8879](https://www.rfc-editor.org/rfc/rfc8879.html) `compress_certificate` decoding, and multi-batch large PQC (`SLH-DSA`) certificate reads.
+- **TLS 1.3 Edge-Case Stubs (`crates/sentinel-core/src/tls13_decrypt.rs`):** Completing 2-step `HelloRetryRequest` negotiation and [RFC 8879](https://www.rfc-editor.org/rfc/rfc8879.html) `compress_certificate` decoding.
 - **STARTTLS Protocol Adapters:** Non-intrusive pre-TLS negotiation for SMTP (`587`), PostgreSQL (`5432`), and LDAP (`389`).
 - **Expanded Verification:** Optional unbounded deductive specifications with [Verus](https://github.com/verus-lang/verus).
 

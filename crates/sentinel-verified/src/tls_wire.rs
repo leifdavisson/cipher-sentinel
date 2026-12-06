@@ -433,9 +433,8 @@ pub fn parse_certificate_message_der_list(
     if body.len() < pos + 3 {
         return Err(WireError::Truncated);
     }
-    let list_len = ((body[pos] as usize) << 16)
-        | ((body[pos + 1] as usize) << 8)
-        | (body[pos + 2] as usize);
+    let list_len =
+        ((body[pos] as usize) << 16) | ((body[pos + 1] as usize) << 8) | (body[pos + 2] as usize);
     pos += 3;
     if body.len() < pos + list_len {
         return Err(WireError::Truncated);
@@ -474,9 +473,104 @@ pub fn parse_certificate_message_der_list(
     Ok(certs)
 }
 
+/// Ephemeral key-exchange family negotiated in a TLS ≤ 1.2 `ServerHello` cipher suite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tls12KeyExchangeAlg {
+    Ecdhe,
+    Dhe,
+}
+
+/// Computes the exact unsigned big-endian bit length of `bytes` after stripping leading `0x00` bytes.
+/// Returns `None` if `bytes` is empty, all zeros, or exceeds `u32::MAX` bits.
+pub fn compute_unsigned_be_bits(bytes: &[u8]) -> Option<u32> {
+    let mut nz_idx = 0usize;
+    while nz_idx < bytes.len() && bytes[nz_idx] == 0 {
+        nz_idx += 1;
+    }
+    if nz_idx == bytes.len() {
+        return None;
+    }
+    let rem = bytes.len() - nz_idx;
+    let msb = bytes[nz_idx];
+    let byte_bits = u32::try_from(rem - 1).ok()?.checked_mul(8)?;
+    byte_bits.checked_add(8 - msb.leading_zeros())
+}
+
+/// Zero-copy parsed view of a TLS 1.2 `ServerKeyExchange` (Handshake message `12`) body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParsedTls12ServerKeyExchange {
+    /// RFC 8422 §5.4 `ECDiffieHellman` `ServerECDHParams` (`curve_type == 3`).
+    Ecdhe { named_curve: u16 },
+    /// RFC 5246 §7.4.3 `DiffieHellman` `ServerDHParams` with exact `dh_p` prime bit length.
+    Dhe { prime_bits: u32 },
+}
+
+/// Parses a TLS ≤ 1.2 `ServerKeyExchange` handshake body without heap allocation.
+///
+/// - For [`Tls12KeyExchangeAlg::Ecdhe`], parses `ServerECDHParams` (`curve_type = 3`, `named_curve`, `public<1..2^8-1>`).
+/// - For [`Tls12KeyExchangeAlg::Dhe`], parses `ServerDHParams` (`dh_p<1..2^16-1>`, `dh_g<1..2^16-1>`, `dh_Ys<1..2^16-1>`)
+///   and returns the exact unsigned big-endian bit length of `dh_p` (to detect `< 2048`-bit Logjam primes).
+pub fn parse_tls12_server_key_exchange(
+    body: &[u8],
+    alg: Tls12KeyExchangeAlg,
+) -> Result<ParsedTls12ServerKeyExchange, WireError> {
+    match alg {
+        Tls12KeyExchangeAlg::Ecdhe => {
+            if body.len() < 5 {
+                return Err(WireError::Truncated);
+            }
+            let curve_type = body[0];
+            if curve_type != 0x03 {
+                return Err(WireError::MalformedHandshake);
+            }
+            let named_curve = u16::from_be_bytes([body[1], body[2]]);
+            let point_len = body[3] as usize;
+            if point_len == 0 || 4 + point_len > body.len() {
+                return Err(WireError::MalformedHandshake);
+            }
+            Ok(ParsedTls12ServerKeyExchange::Ecdhe { named_curve })
+        }
+        Tls12KeyExchangeAlg::Dhe => {
+            if body.len() < 6 {
+                return Err(WireError::Truncated);
+            }
+            let p_len = u16::from_be_bytes([body[0], body[1]]) as usize;
+            if p_len == 0 || 2 + p_len > body.len() {
+                return Err(WireError::MalformedHandshake);
+            }
+            let p_slice = &body[2..2 + p_len];
+            let mut pos = 2 + p_len;
+
+            if pos + 2 > body.len() {
+                return Err(WireError::Truncated);
+            }
+            let g_len = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
+            pos += 2;
+            if g_len == 0 || pos + g_len > body.len() {
+                return Err(WireError::MalformedHandshake);
+            }
+            pos += g_len;
+
+            if pos + 2 > body.len() {
+                return Err(WireError::Truncated);
+            }
+            let ys_len = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
+            pos += 2;
+            if ys_len == 0 || pos + ys_len > body.len() {
+                return Err(WireError::MalformedHandshake);
+            }
+
+            let prime_bits =
+                compute_unsigned_be_bits(p_slice).ok_or(WireError::MalformedHandshake)?;
+            Ok(ParsedTls12ServerKeyExchange::Dhe { prime_bits })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     #[test]
     fn client_hello_has_valid_rfc8446_headers() {
@@ -508,6 +602,36 @@ mod tests {
         assert_eq!(rec_len, 4 + hs_len);
         // legacy_version == 0x0303
         assert_eq!(&rec[9..11], &[0x03, 0x03]);
+    }
+
+    #[test]
+    fn parses_tls12_ecdhe_and_dhe_server_key_exchange() {
+        // ECDHE X25519 (0x001D), 32-byte public share + trailing signature
+        let mut ecdhe = vec![0x03, 0x00, 0x1D, 32];
+        ecdhe.extend_from_slice(&[0x55; 32]);
+        ecdhe.extend_from_slice(&[0x08, 0x04, 0x00, 0x02, 0xAA, 0xBB]);
+        assert_eq!(
+            parse_tls12_server_key_exchange(&ecdhe, Tls12KeyExchangeAlg::Ecdhe),
+            Ok(ParsedTls12ServerKeyExchange::Ecdhe {
+                named_curve: 0x001D
+            })
+        );
+
+        // FFDHE 1024-bit prime (128 bytes, MSB 0x80)
+        let mut dhe = Vec::new();
+        dhe.extend_from_slice(&128u16.to_be_bytes());
+        let mut p = vec![0u8; 128];
+        p[0] = 0x80;
+        p[127] = 0x01;
+        dhe.extend_from_slice(&p);
+        dhe.extend_from_slice(&1u16.to_be_bytes());
+        dhe.push(0x02); // g = 2
+        dhe.extend_from_slice(&128u16.to_be_bytes());
+        dhe.extend_from_slice(&[0x33; 128]);
+        assert_eq!(
+            parse_tls12_server_key_exchange(&dhe, Tls12KeyExchangeAlg::Dhe),
+            Ok(ParsedTls12ServerKeyExchange::Dhe { prime_bits: 1024 })
+        );
     }
 }
 
@@ -541,6 +665,25 @@ mod kani_proofs {
                 idx += 1;
             }
             assert!(total_bytes <= len);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(28)]
+    fn prove_tls12_server_key_exchange_parser_no_panic() {
+        let raw: [u8; 24] = kani::any();
+        let len: usize = kani::any();
+        let alg = if kani::any::<bool>() {
+            Tls12KeyExchangeAlg::Ecdhe
+        } else {
+            Tls12KeyExchangeAlg::Dhe
+        };
+        kani::assume(len <= 24);
+
+        if let Ok(ParsedTls12ServerKeyExchange::Dhe { prime_bits }) =
+            parse_tls12_server_key_exchange(&raw[..len], alg)
+        {
+            assert!(prime_bits >= 1 && prime_bits <= (len as u32) * 8);
         }
     }
 

@@ -1,15 +1,19 @@
 # Contributing to Cipher Sentinel
 
 ## Prerequisites
-- [Rust](https://www.rust-lang.org/) (1.80+ stable)
+- [Rust](https://www.rust-lang.org/) (1.85+ stable)
 - [Kani Rust Verifier](https://github.com/model-checking/kani) (`cargo install --locked kani-verifier && cargo kani setup`)
 - [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) (`cargo install --locked cargo-deny`)
+- [cargo-vet](https://github.com/mozilla/cargo-vet) (`cargo install --locked cargo-vet`)
 
 ## Required Pre-PR Checks
 ```bash
-cargo test --workspace
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo deny check licenses bans
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+cargo test --workspace
+cargo deny check licenses bans sources
+cargo vet --locked
 cargo kani -p sentinel-verified
 ```
 

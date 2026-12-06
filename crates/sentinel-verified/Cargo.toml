@@ -15,3 +15,7 @@ workspace = true
 [dependencies]
 # Intentionally zero external runtime dependencies so Kani model-checking
 # runs deterministically and rapidly with zero OS syscall surface.
+
+[[bench]]
+name = "wire_parsers"
+harness = false

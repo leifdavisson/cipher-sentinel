@@ -6,34 +6,17 @@
 use std::fs;
 use std::process::Command;
 
-use base64::Engine;
+use sentinel_testgen::make_synthetic_ssh_rsa_pub;
 use serde_json::Value;
 
 fn sentinel_bin() -> &'static str {
     env!("CARGO_BIN_EXE_sentinel")
 }
 
-fn make_synthetic_ssh_rsa_pub(bits: usize, comment: &str) -> String {
-    let mut blob = Vec::new();
-    blob.extend_from_slice(&7u32.to_be_bytes());
-    blob.extend_from_slice(b"ssh-rsa");
-    blob.extend_from_slice(&3u32.to_be_bytes());
-    blob.extend_from_slice(&[0x01, 0x00, 0x01]);
-    let byte_len = bits / 8;
-    let mut modulus = vec![0u8; byte_len + 1];
-    modulus[1] = 0x80;
-    modulus[byte_len] = 0x01;
-    blob.extend_from_slice(&(modulus.len() as u32).to_be_bytes());
-    blob.extend_from_slice(&modulus);
-    format!(
-        "ssh-rsa {} {comment}",
-        base64::engine::general_purpose::STANDARD.encode(&blob)
-    )
-}
-
 #[test]
 fn report_only_default_returns_zero_even_with_critical_findings() {
-    let tmp_dir = std::env::temp_dir().join(format!("sentinel_exit_default_{}", std::process::id()));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("sentinel_exit_default_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).unwrap();
     fs::write(
@@ -43,7 +26,13 @@ fn report_only_default_returns_zero_even_with_critical_findings() {
     .unwrap();
 
     let status = Command::new(sentinel_bin())
-        .args(["scan", "--local", tmp_dir.to_str().unwrap(), "--format", "json"])
+        .args([
+            "scan",
+            "--local",
+            tmp_dir.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
         .output()
         .unwrap();
     let _ = fs::remove_dir_all(&tmp_dir);
@@ -62,7 +51,11 @@ fn fail_on_writes_valid_json_cbom_and_sarif_before_returning_exit_code_1() {
     )
     .unwrap();
 
-    for (fmt, check_key) in [("json", "findings"), ("cbom", "bomFormat"), ("sarif", "runs")] {
+    for (fmt, check_key) in [
+        ("json", "findings"),
+        ("cbom", "bomFormat"),
+        ("sarif", "runs"),
+    ] {
         let out_path = tmp_dir.join(format!("report_{fmt}.txt"));
         let status = Command::new(sentinel_bin())
             .args([
@@ -87,7 +80,10 @@ fn fail_on_writes_valid_json_cbom_and_sarif_before_returning_exit_code_1() {
         let raw = fs::read_to_string(&out_path)
             .expect("output file must be written before exit code 1 is returned");
         let parsed: Value = serde_json::from_str(&raw).expect("output must be valid JSON");
-        assert!(parsed.get(check_key).is_some(), "missing {check_key} in {fmt} output");
+        assert!(
+            parsed.get(check_key).is_some(),
+            "missing {check_key} in {fmt} output"
+        );
     }
 
     // Verify threshold above finding severity (`--fail-on critical` on `LOW` RSA-2048) returns 0

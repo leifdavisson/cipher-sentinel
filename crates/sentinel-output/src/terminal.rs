@@ -30,9 +30,7 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
             let _ = writeln!(
                 out,
                 "* Target: {} ({addr_note}) | Connections Used: {}/{}",
-                t.target,
-                t.connections_used,
-                t.max_connection_budget
+                t.target, t.connections_used, t.max_connection_budget
             );
             if let Some(err) = &t.skipped_or_error {
                 let _ = writeln!(out, "  Status: {err}");
@@ -91,11 +89,14 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
                 .key_size_bits
                 .map(|b| b.to_string())
                 .unwrap_or_else(|| "unknown".to_string());
+            let loc_display = match d.line {
+                Some(ln) => format!("{}:{ln}", d.path),
+                None => d.path.clone(),
+            };
             let _ = writeln!(
                 out,
-                "* [{}] {} -> {}-{bits_str} ({})",
+                "* [{}] {loc_display} -> {}-{bits_str} ({})",
                 d.asset_kind,
-                d.path,
                 d.key_info.algorithm,
                 d.key_info
                     .parse_note
@@ -107,18 +108,38 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
         let _ = writeln!(out);
     }
 
-    let _ = writeln!(out, "--- Findings & Remediation Breadcrumbs ({}) ---", report.findings.len());
+    if !report.local_skipped.is_empty() || report.local_permission_denied_count > 0 {
+        let _ = writeln!(
+            out,
+            "--- Skipped Local Paths ({} recorded, {} permission denied) ---",
+            report.local_skipped.len(),
+            report.local_permission_denied_count
+        );
+        for sk in report.local_skipped.iter().take(10) {
+            let _ = writeln!(out, "* [{:?}] {}", sk.reason, sk.path);
+        }
+        let _ = writeln!(out);
+    }
+
+    let _ = writeln!(
+        out,
+        "--- Findings & Remediation Breadcrumbs ({}) ---",
+        report.findings.len()
+    );
     if report.findings.is_empty() {
         let _ = writeln!(out, "No cryptographic policy findings detected.");
     } else {
         for (i, f) in report.findings.iter().enumerate() {
+            let loc_display = match f.line {
+                Some(ln) => format!("{}:{ln}", f.location),
+                None => f.location.clone(),
+            };
             let _ = writeln!(
                 out,
-                "{}. [{}] {} @ {} (Asset: {})",
+                "{}. [{}] {} @ {loc_display} (Asset: {})",
                 i + 1,
                 f.severity,
                 f.finding_id,
-                f.location,
                 f.asset_name
             );
             let _ = writeln!(out, "   Summary: {}", f.summary);
@@ -130,11 +151,7 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
                 );
             }
             for step in &f.breadcrumbs {
-                let _ = writeln!(
-                    out,
-                    "   Step {} [{}]: {}",
-                    step.order, step.os, step.action
-                );
+                let _ = writeln!(out, "   Step {} [{}]: {}", step.order, step.os, step.action);
                 let _ = writeln!(out, "     $ {}", step.command);
             }
             let _ = writeln!(out);
