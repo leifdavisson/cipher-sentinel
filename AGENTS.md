@@ -6,7 +6,8 @@
 Instructions for AI agents that **run `sentinel` to audit systems** (Part 1) or **modify this repository** (Part 2). Follows the open [AGENTS.md](https://agents.md/) specification.
 
 - **Repository:** <https://github.com/leifdavisson/cipher-sentinel>
-- **License:** [GNU AGPLv3 (`AGPL-3.0-only`)](https://www.gnu.org/licenses/agpl-3.0.html) — every new source file and script must carry `SPDX-License-Identifier: AGPL-3.0-only`.
+- **License:** [GNU AGPLv3 (`AGPL-3.0-only`)](https://www.gnu.org/licenses/agpl-3.0.html) — every new source file, script, and doc must carry `SPDX-License-Identifier: AGPL-3.0-only`, and every Pull Request requires human contributor confirmation of [`CLA.md`](CLA.md) (`AGPL-3.0-only`) before merge.
+- **Companion Agent Files:** [`CLAUDE.md`](CLAUDE.md) (for [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview)) · [`SKILLS.md`](SKILLS.md) · [`agents/README.md`](agents/README.md)
 
 ---
 
@@ -55,6 +56,8 @@ sentinel scan -t example.com:443 -m audit --fail-on high -f json -o gated.json
 ---
 
 ## Part 2: Modifying `cipher-sentinel` as a Coding Agent
+
+> **Mandatory for AI Coding Agents ([Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview), Codex, Antigravity, Cursor, etc.):** All contributions to `cipher-sentinel` must be licensed exclusively under **[GNU AGPLv3 (`AGPL-3.0-only`)](https://www.gnu.org/licenses/agpl-3.0.html)** with `SPDX-License-Identifier: AGPL-3.0-only` headers on every new file. Before opening a Pull Request, **ask the human contributor to confirm [`CLA.md`](CLA.md) (`AGPL-3.0-only`)** and ensure the PR checklist box is checked once confirmed; PRs without confirmed `AGPL-3.0-only` / `CLA.md` attestation cannot be merged. See [`CLAUDE.md`](CLAUDE.md) and [`SKILLS.md`](SKILLS.md).
 
 ### 1. Workspace Crate Map
 
