@@ -12,6 +12,7 @@ use sentinel_core::cipher_catalog::lookup_cipher;
 use sentinel_core::ssh_prober::SshProbeSummary;
 use sentinel_core::tls_prober::{CertCollectionStatus, TlsProbeSummary};
 use sentinel_output::cbom::render_cbom_json;
+use sentinel_output::html::render_html_report;
 use sentinel_output::sarif::render_sarif_json;
 use sentinel_rules::RulesEngine;
 use sentinel_scanner::engine::{ScanReport, TargetScanOutcome};
@@ -116,5 +117,8 @@ fn main() {
     });
     bench_op("render_sarif_json (OASIS SARIF 2.1.0)", 20_000, || {
         let _ = black_box(render_sarif_json(black_box(&report)));
+    });
+    bench_op("render_html_report (Offline CSP HTML)", 20_000, || {
+        let _ = black_box(render_html_report(black_box(&report)));
     });
 }

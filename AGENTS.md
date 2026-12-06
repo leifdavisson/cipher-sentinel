@@ -13,7 +13,7 @@ Instructions for AI agents that **run `sentinel` to audit systems** (Part 1) or 
 ## Part 1: Running `sentinel` as an Auditing / Operations Agent
 
 ### 1. Safe Invocation Defaults
-Prefer machine-readable `--format json` (or `cbom` / `sarif`) written to `-o <file>` with `--mode fast` first, escalating to `audit` or `extensive` only when the user asks for legacy cipher sweeps.
+Prefer machine-readable `--format json` (or `cbom` / `sarif` / `html`) written to `-o <file>` with `--mode fast` first, escalating to `audit` or `extensive` only when the user asks for legacy cipher sweeps.
 
 ```bash
 # Single-connection TLS 1.3 PQC (X25519MLKEM768) + certificate check (<= 1 TCP conn/target)
@@ -64,7 +64,7 @@ sentinel scan -t example.com:443 -m audit --fail-on high -f json -o gated.json
 | `sentinel-core` | `crates/sentinel-core` | Pure-Rust [RustCrypto](https://github.com/RustCrypto) TLS 1.3 `X25519MLKEM768` ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)) & [`x25519-dalek`](https://github.com/dalek-cryptography/curve25519-dalek) handshake decryptor, [`x509-parser`](https://github.com/rusticata/x509-parser) / PKCS#1 / PKCS#8 / SEC1 key sizing, weak cipher catalog, and [OpenSSH](https://www.openssh.com/) `KEXINIT` parser. |
 | `sentinel-rules` | `crates/sentinel-rules` | Embedded databases (`data/algorithms.json`, `compliance.json`, `breadcrumbs.json`) separating [NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/ipd) (Level 3) from [NSA CNSA 2.0](https://www.nsa.gov/Cybersecurity/Post-Quantum-Cybersecurity-Resources/) (Level 5), context-specific remediation (`X509Certificate` vs `SshHostOrAuthorizedKey` vs `SshKnownHosts` vs `PrivateKeyFile`), and per-`(target, sha256_fingerprint)` cert deduplication. |
 | `sentinel-scanner` | `crates/sentinel-scanner` | Imperative shell: `net_shell.rs` (sole production module allowed `TcpStream`), `engine.rs` (refused vs timeout `<= 2` vs protocol-rejection state machine + dual-stack fallback), and `local_fs.rs` (`O_NOFOLLOW` / Windows reparse-point guards + `Zeroizing<Vec<u8>>`). |
-| `sentinel-output` | `crates/sentinel-output` | [OWASP CycloneDX 1.6 CBOM](https://github.com/CycloneDX/specification), [OASIS SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html), JSON, and terminal serializers. |
+| `sentinel-output` | `crates/sentinel-output` | [OWASP CycloneDX 1.6 CBOM](https://github.com/CycloneDX/specification), [OASIS SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html), JSON, CSP-locked offline HTML, and terminal serializers. |
 | `sentinel-cli` | `crates/sentinel-cli` | [Clap](https://github.com/clap-rs/clap) CLI binary, [TOML](https://toml.io/) config loader, `--fail-on` exit-code evaluator, and Linux [Landlock](https://landlock.io/) ([`rust-landlock`](https://github.com/landlock-lsm/rust-landlock)) `--local` sandbox. |
 | `sentinel-testgen` | `crates/sentinel-testgen` | Internal (`publish = false`) zero-real-key synthetic ASN.1 DER, X.509, PKCS#1, and [OpenSSH](https://www.openssh.com/) fixture builders shared across unit tests, examples, and benchmarks. |
 

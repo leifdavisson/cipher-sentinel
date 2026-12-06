@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use sentinel_core::tls_prober::CertCollectionStatus;
 use sentinel_output::cbom::render_cbom_json;
+use sentinel_output::html::render_html_report;
 use sentinel_output::json::render_report_json;
 use sentinel_output::sarif::render_sarif_json;
 use sentinel_output::terminal::render_terminal_report;
@@ -69,6 +70,7 @@ pub fn execute(args: ScanArgs) -> Result<ExitCode, CliError> {
         CliOutputFormat::Json => render_report_json(&report),
         CliOutputFormat::Cbom => render_cbom_json(&report),
         CliOutputFormat::Sarif => render_sarif_json(&report),
+        CliOutputFormat::Html => Ok(render_html_report(&report)),
     }
     .map_err(|e| CliError::Operational(format!("Serialization error: {e}")))?;
 

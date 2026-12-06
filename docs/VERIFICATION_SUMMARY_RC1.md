@@ -1,6 +1,6 @@
-# Release Candidate Verification Summary (`v0.1.0-alpha.2-rc.2`)
+# Release Candidate Verification Summary (`v0.1.0-alpha.2-rc.3`)
 
-- **Audited Baseline Commits:** `bd4da5287a6feed758b81c9f7499adbf953257c6` (`rc.1` baseline) → `77f05cc8dfde0c9261405de6a51ce9cd921c586d` (`main`, `rc.2` baseline)
+- **Audited Baseline Commits:** `bd4da5287a6feed758b81c9f7499adbf953257c6` (`rc.1` baseline) → `4f703ed5176b2e1e933b053527868c235b65f9a5` (`main`, `rc.3` CLI-only baseline)
 - **Release State:** **Draft Release Candidate ONLY** (`draft: true`, **no `v0.1.0-alpha.2` tag created or published**)
 - **License:** GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)
 
@@ -31,23 +31,24 @@
 | **`F7` TLS 1.2 `ServerKeyExchange` & Kani #12** | TLS 1.2 ECDHE reported `Group: n/a`; weak `< 2048`-bit ephemeral `DHE_RSA` primes went undetected. | Added typed `KeyExchangeKind` + `Tls12KeyExchangeAlg`, `parse_tls12_server_key_exchange` + 12th [Kani](https://github.com/model-checking/kani) proof `prove_tls12_server_key_exchange_parser_no_panic`, `FFDHE` catalog/fallback ciphers, and `TLS-WEAK-FFDHE-PARAMS` (`HIGH`). Verified live: `secp256r1` on TLS 1.2 appliance and `FFDHE-1024` on `dh1024.badssl.com:443`. | [#6](https://github.com/leifdavisson/cipher-sentinel/pull/6) |
 | **`F8` [GitHub Code Scanning](https://docs.github.com/en/code-security/code-scanning/integrating-with-code-scanning/sarif-support-for-code-scanning) SARIF 2.1.0 & Concurrency** | SARIF omitted `tool.driver.rules` (`security-severity`), [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986) URIs, and `region.startLine`; multi-target scans were sequential. | Populated `tool.driver.rules`, `tls://`/`ssh://`/`file://` URIs, and structured `Finding.line` → `region.startLine`; added bounded `std::thread::scope` `--concurrency` (`-j`, default `4`, **`4.81s`** across 7-endpoint extensive lab sweep); modularized `sentinel-cli`, typed `Severity`, added `sentinel-testgen`, `Makefile`, `rustfmt.toml`, `parse_cert_and_sh` example, 3 `cargo bench` suites, and CI `fmt`/`rustdoc` gates. | [#6](https://github.com/leifdavisson/cipher-sentinel/pull/6) |
 
+| **CLI-Only Simplification & Offline HTML Export** | Repository carried non-CLI container build/publish complexity (`Dockerfile`, `docker-compose.yml`, GHCR jobs) while lacking a standalone shareable visual report format. | Removed all non-CLI Docker/GHCR artifacts so `cipher-sentinel` ships strictly as standalone static CLI binaries, and added zero-dependency, CSP-locked `--format html` offline HTML report export (`crates/sentinel-output/src/html.rs`). | [#7](https://github.com/leifdavisson/cipher-sentinel/pull/7) |
+
 ---
 
-## 3. Platform & Container Verification Matrix
+## 3. Standalone CLI Platform Verification Matrix
 
-| Artifact / Image | Target Triple / Platform | Builder Runner | Verification Status |
-|------------------|--------------------------|----------------|---------------------|
-| `sentinel-linux-x86_64.tar.gz` | `x86_64-unknown-linux-musl` | `ubuntu-latest` (x86_64) | **Executed natively** (`--version` == `sentinel 0.1.0-alpha.2-rc.2`, `rules-validate`, archive contents & SHA-256 verified) |
-| `sentinel-linux-aarch64.tar.gz` | `aarch64-unknown-linux-musl` | `ubuntu-24.04-arm` (ARM64) | **Executed natively** (`--version` == `sentinel 0.1.0-alpha.2-rc.2`, `rules-validate`, archive contents & SHA-256 verified) |
-| `sentinel-windows-x86_64.zip` | `x86_64-pc-windows-msvc` | `windows-latest` (x86_64) | **Executed natively** (`--version` == `sentinel 0.1.0-alpha.2-rc.2`, `rules-validate`, archive contents & SHA-256 verified) |
-| `sentinel-macos-aarch64.tar.gz` | `aarch64-apple-darwin` | `macos-latest` (ARM64) | **Executed natively** (`--version` == `sentinel 0.1.0-alpha.2-rc.2`, `rules-validate`, archive contents & SHA-256 verified) |
+| Artifact | Target Triple | Builder Runner | Verification Status |
+|----------|---------------|----------------|---------------------|
+| `sentinel-linux-x86_64.tar.gz` | `x86_64-unknown-linux-musl` | `ubuntu-latest` (x86_64) | **Executed natively** (`--version` == `sentinel 0.1.0-alpha.2-rc.3`, `rules-validate`, archive contents & SHA-256 verified) |
+| `sentinel-linux-aarch64.tar.gz` | `aarch64-unknown-linux-musl` | `ubuntu-24.04-arm` (ARM64) | **Executed natively** (`--version` == `sentinel 0.1.0-alpha.2-rc.3`, `rules-validate`, archive contents & SHA-256 verified) |
+| `sentinel-windows-x86_64.zip` | `x86_64-pc-windows-msvc` | `windows-latest` (x86_64) | **Executed natively** (`--version` == `sentinel 0.1.0-alpha.2-rc.3`, `rules-validate`, archive contents & SHA-256 verified) |
+| `sentinel-macos-aarch64.tar.gz` | `aarch64-apple-darwin` | `macos-latest` (ARM64) | **Executed natively** (`--version` == `sentinel 0.1.0-alpha.2-rc.3`, `rules-validate`, archive contents & SHA-256 verified) |
 | `sentinel-macos-x86_64.tar.gz` | `x86_64-apple-darwin` | `macos-latest` (ARM64 cross) | **`build-only`** (Mach-O `x86_64` header, archive contents & SHA-256 verified; not executed on native Intel macOS hardware) |
 | `sentinel-windows-aarch64.zip` | `aarch64-pc-windows-msvc` | `windows-latest` (x86_64 cross) | **`build-only`** (PE32+ `0xAA64` ARM64 header, archive contents & SHA-256 verified; not executed on native Windows ARM64 hardware) |
-| `ghcr.io/leifdavisson/cipher-sentinel:0.1.0-alpha.2-rc.2` | `linux/amd64` + `linux/arm64` | Native `ubuntu-latest` + `ubuntu-24.04-arm` | **Executed natively on both `amd64` and `arm64`** (`docker pull` + `docker run --rm --network=none --read-only --cap-drop=ALL ... --version` & `rules-validate`) |
 
 ---
 
-## 4. What Remains Open After `0.1.0-alpha.2-rc.2`
+## 4. What Remains Open After `0.1.0-alpha.2-rc.3`
 
 1. **TLS 1.3 `HelloRetryRequest` & RFC 8879 Compressed Certificates:** Tracked as explicit `CertCollectionStatus::StubPending` diagnostics (`TODO(sprint-2)`).
 2. **Native Hardware Execution for Cross-Built Archives:** `sentinel-macos-x86_64.tar.gz` and `sentinel-windows-aarch64.zip` are explicitly labeled `build-only` until executed on native Intel macOS and Windows ARM64 hardware.

@@ -86,6 +86,28 @@ fn fail_on_writes_valid_json_cbom_and_sarif_before_returning_exit_code_1() {
         );
     }
 
+    // Verify self-contained offline HTML report (`--format html`) writes CSP-locked HTML before exit 1
+    let html_path = tmp_dir.join("report_html.html");
+    let html_status = Command::new(sentinel_bin())
+        .args([
+            "scan",
+            "--local",
+            tmp_dir.to_str().unwrap(),
+            "--format",
+            "html",
+            "--fail-on",
+            "high",
+            "-o",
+            html_path.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert_eq!(html_status.code(), Some(1));
+    let html_raw = fs::read_to_string(&html_path).unwrap();
+    assert!(html_raw.contains("<!DOCTYPE html>"));
+    assert!(html_raw.contains("default-src 'none'; style-src 'unsafe-inline';"));
+    assert!(html_raw.contains("RSA-1024-KEY-OR-CERT"));
+
     // Verify threshold above finding severity (`--fail-on critical` on `LOW` RSA-2048) returns 0
     let low_dir = tmp_dir.join("low_only");
     fs::create_dir_all(&low_dir).unwrap();

@@ -91,7 +91,7 @@ pub struct ScanArgs {
     #[arg(long)]
     pub ssh: bool,
 
-    /// Output format (`terminal`, `json`, `cbom`, `sarif`)
+    /// Output format (`terminal`, `json`, `cbom`, `sarif`, `html`)
     #[arg(long, short = 'f', value_enum)]
     pub format: Option<CliOutputFormat>,
 
@@ -130,6 +130,7 @@ pub enum CliOutputFormat {
     Json,
     Cbom,
     Sarif,
+    Html,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Deserialize)]
