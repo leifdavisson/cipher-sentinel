@@ -161,6 +161,14 @@ fn classify_kex_or_group(name: &str) -> AlgoClassification {
                 ("secp384r1", "key-agree", "P-384", 0),
             ],
         },
+        "X448MLKEM1024" => AlgoClassification {
+            primitive: "combiner",
+            qlevel: 5,
+            hybrid_constituents: &[
+                ("ML-KEM-1024", "kem", "1024", 5),
+                ("X448", "key-agree", "X448", 0),
+            ],
+        },
         "X25519Kyber768Draft00" => AlgoClassification {
             primitive: "combiner",
             qlevel: 3,
@@ -203,14 +211,35 @@ fn classify_kex_or_group(name: &str) -> AlgoClassification {
 fn classify_public_key_primitive(alg: &str) -> (&'static str, u8) {
     match alg {
         "RSA" => ("pke", 0),
+        "X25519" | "X448" => ("key-agree", 0),
         "ML-DSA-44" => ("signature", 2),
         "ML-DSA-65" => ("signature", 3),
         "ML-DSA-87" => ("signature", 5),
+        "SLH-DSA-SHA2-128s" | "SLH-DSA-SHA2-128f" | "SLH-DSA-SHAKE-128s" | "SLH-DSA-SHAKE-128f" => {
+            ("signature", 1)
+        }
+        "SLH-DSA-SHA2-192s" | "SLH-DSA-SHA2-192f" | "SLH-DSA-SHAKE-192s" | "SLH-DSA-SHAKE-192f" => {
+            ("signature", 3)
+        }
+        "SLH-DSA-SHA2-256s" | "SLH-DSA-SHA2-256f" | "SLH-DSA-SHAKE-256s" | "SLH-DSA-SHAKE-256f" => {
+            ("signature", 5)
+        }
+        "ML-KEM-512" | "MLKEM512" => ("kem", 1),
+        "ML-KEM-768" | "MLKEM768" => ("kem", 3),
+        "ML-KEM-1024" | "MLKEM1024" => ("kem", 5),
         "Ed25519" | "Ed448" | "ECDSA" | "ECDSA-P256" | "ECDSA-P384" | "ECDSA-P521" | "DSA" => {
             ("signature", 0)
         }
         _ if alg.starts_with("ML-KEM") => ("kem", 3),
+        _ if alg.starts_with("SLH-DSA") => ("signature", 1),
         _ => ("other", 0),
+    }
+}
+
+fn classify_signature_qlevel(sig_name: &str) -> u8 {
+    match classify_public_key_primitive(sig_name) {
+        ("signature", qlevel) => qlevel,
+        _ => 0,
     }
 }
 
@@ -400,6 +429,12 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
                 });
 
                 let sig_alg_ref = cert.signature_algorithm.as_ref().map(|sig_name| {
+                    let sig_qlevel = classify_signature_qlevel(sig_name);
+                    let sig_param = if sig_name == &cert.algorithm {
+                        cert.key_size_bits.map(|bits| bits.to_string())
+                    } else {
+                        None
+                    };
                     b.emit_algo(
                         sig_name.clone(),
                         Some(format!(
@@ -407,8 +442,8 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
                             target.target
                         )),
                         "signature",
-                        None,
-                        0,
+                        sig_param,
+                        sig_qlevel,
                     )
                 });
 
@@ -693,5 +728,157 @@ mod tests {
         // Two identical local public keys sharing `public_key_sha256` must emit only 1 `crypto-local-*` entry
         assert_eq!(json.matches("\"crypto-local-").count(), 1);
         assert!(!json.contains("bom_format"));
+    }
+
+    #[test]
+    fn emits_pure_mlkem_kex_and_pqc_cert_signatures_with_exact_quantum_levels() {
+        use sentinel_core::cert_inspector::CertChainRole;
+        use sentinel_core::cipher_catalog::{lookup_cipher, PqcKexMode};
+        use sentinel_core::tls_prober::{CertCollectionStatus, TlsProbeSummary};
+
+        let report = ScanReport {
+            scanned_at: Utc::now(),
+            mode: "fast".to_string(),
+            target_outcomes: vec![TargetScanOutcome {
+                target: "pqc.example.internal:443".to_string(),
+                resolved_ip: Some("10.0.0.42".to_string()),
+                answered_addr: Some("10.0.0.42:443".to_string()),
+                connections_used: 1,
+                max_connection_budget: 1,
+                tls_probes: vec![TlsProbeSummary {
+                    probe_label: "Primary TLS 1.3".to_string(),
+                    negotiated_version_code: 0x0304,
+                    negotiated_version: "TLS 1.3".to_string(),
+                    cipher: lookup_cipher(0x1301),
+                    // IANA unhyphenated NamedGroup emitted by format_named_group(0x0201)
+                    negotiated_group: Some("MLKEM768".to_string()),
+                    negotiated_group_code: Some(0x0201),
+                    dhe_prime_bits: None,
+                    expected_sni: Some("pqc.example.internal".to_string()),
+                    is_pqc_hybrid_kex: true,
+                    pqc_kex_mode: PqcKexMode::PurePqc,
+                    cert_status: CertCollectionStatus::Complete,
+                    certificates: vec![
+                        PublicKeyInventory {
+                            algorithm: "ML-DSA-65".to_string(),
+                            key_size_bits: Some(15616),
+                            context_kind: KeyContextKind::X509Certificate,
+                            chain_role: CertChainRole::Leaf,
+                            sha256_fingerprint: Some("fp-mldsa65".to_string()),
+                            public_key_sha256: Some("pk-mldsa65".to_string()),
+                            signature_algorithm: Some("ML-DSA-65".to_string()),
+                            subject: Some("CN=pqc.example.internal".to_string()),
+                            issuer: Some("CN=SLH Root".to_string()),
+                            not_before_rfc3339: Some("2026-01-01T00:00:00Z".to_string()),
+                            not_after_rfc3339: Some("2028-01-01T00:00:00Z".to_string()),
+                            ..Default::default()
+                        },
+                        PublicKeyInventory {
+                            algorithm: "SLH-DSA-SHA2-128s".to_string(),
+                            key_size_bits: Some(256),
+                            context_kind: KeyContextKind::X509Certificate,
+                            is_ca: true,
+                            chain_role: CertChainRole::RootCa,
+                            sha256_fingerprint: Some("fp-slh128s".to_string()),
+                            public_key_sha256: Some("pk-slh128s".to_string()),
+                            signature_algorithm: Some("SLH-DSA-SHA2-128s".to_string()),
+                            subject: Some("CN=SLH Root".to_string()),
+                            issuer: Some("CN=SLH Root".to_string()),
+                            not_before_rfc3339: Some("2026-01-01T00:00:00Z".to_string()),
+                            not_after_rfc3339: Some("2028-01-01T00:00:00Z".to_string()),
+                            ..Default::default()
+                        },
+                    ],
+                    tls13_cert_stub_note: None,
+                }],
+                ssh_probe: None,
+                skipped_or_error: None,
+            }],
+            local_discoveries: vec![LocalAssetDiscovery {
+                path: "/etc/ssl/private/mlkem512.key".to_string(),
+                line: None,
+                asset_kind: LocalAssetKind::PrivateKeyMetadata,
+                key_info: PublicKeyInventory {
+                    algorithm: "ML-KEM-512".to_string(),
+                    key_size_bits: Some(6400),
+                    context_kind: KeyContextKind::PrivateKeyFile,
+                    ..Default::default()
+                },
+            }],
+            local_skipped: Vec::new(),
+            local_permission_denied_count: 0,
+            findings: Vec::new(),
+        };
+
+        let val: serde_json::Value =
+            serde_json::from_str(&render_cbom_json(&report).unwrap()).unwrap();
+        let comps = val["components"].as_array().unwrap();
+
+        let mlkem768_alg = comps
+            .iter()
+            .find(|c| c["name"] == "MLKEM768" && c["cryptoProperties"]["assetType"] == "algorithm")
+            .expect("missing MLKEM768 algorithm component");
+        assert_eq!(
+            mlkem768_alg["cryptoProperties"]["algorithmProperties"]["primitive"],
+            "kem"
+        );
+        assert_eq!(
+            mlkem768_alg["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"],
+            3
+        );
+
+        // Every ML-DSA-65 algorithm component (SPKI & signatureAlgorithm) must report quantum level 3
+        let mldsa_algs: Vec<_> = comps
+            .iter()
+            .filter(|c| {
+                c["name"] == "ML-DSA-65" && c["cryptoProperties"]["assetType"] == "algorithm"
+            })
+            .collect();
+        assert!(!mldsa_algs.is_empty());
+        for a in mldsa_algs {
+            assert_eq!(
+                a["cryptoProperties"]["algorithmProperties"]["primitive"],
+                "signature"
+            );
+            assert_eq!(
+                a["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"],
+                3
+            );
+        }
+
+        // Every SLH-DSA-SHA2-128s algorithm component must report signature + quantum level 1
+        let slh_algs: Vec<_> = comps
+            .iter()
+            .filter(|c| {
+                c["name"] == "SLH-DSA-SHA2-128s"
+                    && c["cryptoProperties"]["assetType"] == "algorithm"
+            })
+            .collect();
+        assert!(!slh_algs.is_empty());
+        for a in slh_algs {
+            assert_eq!(
+                a["cryptoProperties"]["algorithmProperties"]["primitive"],
+                "signature"
+            );
+            assert_eq!(
+                a["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"],
+                1
+            );
+        }
+
+        let mlkem512_alg = comps
+            .iter()
+            .find(|c| {
+                c["name"] == "ML-KEM-512" && c["cryptoProperties"]["assetType"] == "algorithm"
+            })
+            .expect("missing ML-KEM-512 local key algorithm component");
+        assert_eq!(
+            mlkem512_alg["cryptoProperties"]["algorithmProperties"]["primitive"],
+            "kem"
+        );
+        assert_eq!(
+            mlkem512_alg["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"],
+            1
+        );
     }
 }
