@@ -140,14 +140,22 @@ jobs:
           pattern: bin-*
           path: release_assets
           merge-multiple: true
-      - name: Verify all 6 promised archives, generate SHA256SUMS, and stage Draft Release
+      - name: Verify all 6 promised archives, generate SHA256SUMS, and publish or stage Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           GH_SHA: ${{ github.sha }}
+          GH_REF_TYPE: ${{ github.ref_type }}
+          GH_REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           CARGO_VER=$(grep -m1 '^version = "' Cargo.toml | cut -d'"' -f2)
+          if [ "${GH_REF_TYPE}" = "tag" ]; then
+            if [ "${GH_REF_NAME}" != "v${CARGO_VER}" ]; then
+              echo "FAIL: Git tag '${GH_REF_NAME}' does not match Cargo.toml version 'v${CARGO_VER}'!"
+              exit 1
+            fi
+          fi
 
           EXPECTED_ARCHIVES=(
             "sentinel-linux-x86_64.tar.gz"
@@ -195,7 +203,17 @@ jobs:
           repo = os.environ["GH_REPO"]
           sha = os.environ["GH_SHA"]
           ver = os.environ["CARGO_VER"]
-          draft_tag = f"v{ver}"
+          ref_type = os.environ["GH_REF_TYPE"]
+          ref_name = os.environ["GH_REF_NAME"]
+          is_tag_release = ref_type == "tag"
+          rel_tag = ref_name if is_tag_release else f"v{ver}"
+          is_draft = not is_tag_release
+          is_prerelease = "-" in ver
+          rel_title = (
+              f"Cipher Sentinel v{ver}"
+              if is_tag_release
+              else f"v{ver} (Draft Release Candidate — Pre-Tag Verification)"
+          )
 
           def api(method, url, payload=None, content_type="application/json"):
               data = None
@@ -213,7 +231,7 @@ jobs:
 
           releases = api("GET", f"https://api.github.com/repos/{repo}/releases?per_page=30")
           for r in releases:
-              if r.get("draft") is True and r.get("tag_name") == draft_tag:
+              if r.get("draft") is True and r.get("tag_name") == rel_tag:
                   api("DELETE", f"https://api.github.com/repos/{repo}/releases/{r['id']}")
 
           body_md = pathlib.Path("release_assets/VERIFICATION_SUMMARY.md").read_text(encoding="utf-8")
@@ -221,15 +239,15 @@ jobs:
               "POST",
               f"https://api.github.com/repos/{repo}/releases",
               {
-                  "tag_name": draft_tag,
+                  "tag_name": rel_tag,
                   "target_commitish": sha,
-                  "name": f"v{ver} (Draft Release Candidate — Pre-Tag Verification)",
+                  "name": rel_title,
                   "body": body_md,
-                  "draft": True,
-                  "prerelease": True,
+                  "draft": is_draft,
+                  "prerelease": is_prerelease,
               },
           )
-          assert created["draft"] is True, "Release MUST remain a draft!"
+          assert created["draft"] is is_draft
           rel_id = created["id"]
 
           assets_to_upload = sorted(pathlib.Path("release_assets").iterdir())
@@ -239,16 +257,11 @@ jobs:
               up_url = f"https://uploads.github.com/repos/{repo}/releases/{rel_id}/assets?{q}"
               res = api("POST", up_url, path.read_bytes(), content_type="application/octet-stream")
               assert res["state"] == "uploaded", f"Upload incomplete for {path.name}: {res}"
-              print(f"Uploaded draft asset: {path.name} ({res['size']} bytes)")
+              print(f"Uploaded release asset: {path.name} ({res['size']} bytes)")
 
           verified = api("GET", f"https://api.github.com/repos/{repo}/releases/{rel_id}")
-          assert verified["draft"] is True
+          assert verified["draft"] is is_draft
           assert len(verified["assets"]) == 8
-          print(f"SUCCESS: Staged Draft Release id={rel_id} url={verified['html_url']} with {len(verified['assets'])} assets.")
+          mode_str = "Published Official Tag Release" if is_tag_release else "Staged Draft Release"
+          print(f"SUCCESS: {mode_str} id={rel_id} url={verified['html_url']} with {len(verified['assets'])} assets.")
           PY
-
-          if git ls-remote --tags origin | grep -E "refs/tags/v0\.1\.0-alpha\.2"; then
-            echo "FAIL: Unexpected v0.1.0-alpha.2* tag exists in remote repository!"
-            exit 1
-          fi
-          echo "OK: Confirmed zero v0.1.0-alpha.2* git tags exist on origin."

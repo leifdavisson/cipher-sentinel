@@ -994,7 +994,7 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "sentinel-cli"
-version = "0.1.0-beta.1-rc.1"
+version = "0.1.0-beta.1"
 dependencies = [
  "base64",
  "clap",
@@ -1013,7 +1013,7 @@ dependencies = [
 
 [[package]]
 name = "sentinel-core"
-version = "0.1.0-beta.1-rc.1"
+version = "0.1.0-beta.1"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -1035,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "sentinel-output"
-version = "0.1.0-beta.1-rc.1"
+version = "0.1.0-beta.1"
 dependencies = [
  "chrono",
  "sentinel-core",
@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "sentinel-rules"
-version = "0.1.0-beta.1-rc.1"
+version = "0.1.0-beta.1"
 dependencies = [
  "chrono",
  "sentinel-core",
@@ -1061,7 +1061,7 @@ dependencies = [
 
 [[package]]
 name = "sentinel-scanner"
-version = "0.1.0-beta.1-rc.1"
+version = "0.1.0-beta.1"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -1084,7 +1084,7 @@ dependencies = [
 
 [[package]]
 name = "sentinel-testgen"
-version = "0.1.0-beta.1-rc.1"
+version = "0.1.0-beta.1"
 dependencies = [
  "base64",
  "zeroize",
@@ -1092,7 +1092,7 @@ dependencies = [
 
 [[package]]
 name = "sentinel-verified"
-version = "0.1.0-beta.1-rc.1"
+version = "0.1.0-beta.1"
 
 [[package]]
 name = "serde"

@@ -1,7 +1,7 @@
-# Release Candidate Verification Summary (`v0.1.0-beta.1-rc.1`)
+# Release Verification Summary (`v0.1.0-beta.1`)
 
-- **Audited Baseline Commits:** `bd4da5287a6feed758b81c9f7499adbf953257c6` (`rc.1` baseline) → `d79eeb4a84d555e2371feb187056032d364aa24c` (`main`, `0.1.0-alpha.2-rc.4` baseline)
-- **Release State:** **Draft Beta Release Candidate ONLY** (`draft: true`, **no `v0.1.0-beta.1` tag created or published until explicit approval**)
+- **Audited Baseline Commits:** `bd4da5287a6feed758b81c9f7499adbf953257c6` (`rc.1` baseline) → `ea97881` (`main`, `v0.1.0-beta.1`)
+- **Release State:** **Public Beta Pre-Release (`v0.1.0-beta.1`)**
 - **License:** GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)
 
 ---
@@ -34,7 +34,7 @@
 | **CLI-Only Simplification & Offline HTML Export** | Repository carried non-CLI container build/publish complexity (`Dockerfile`, `docker-compose.yml`, GHCR jobs) while lacking a standalone shareable visual report format. | Removed all non-CLI Docker/GHCR artifacts so `cipher-sentinel` ships strictly as standalone static CLI binaries, and added zero-dependency, CSP-locked `--format html` offline HTML report export (`crates/sentinel-output/src/html.rs`). | [#7](https://github.com/leifdavisson/cipher-sentinel/pull/7) |
 
 | **IPv6 Target Normalization & RFC 9637 Lab Policy** | Bare IPv6 literals (`-t 2606:4700:4700::1111`) and portless bracketed IPv6 (`[2606:4700:4700::1111]`) failed `ToSocketAddrs` and SARIF RFC 3986 URI validation; `3fff::/20` ([RFC 9637](https://www.rfc-editor.org/rfc/rfc9637.html)) wasn't gated by `PublicOnly`. | Normalized bare/bracketed IPv6 targets + `--ssh` default port `:22`, bracketed bare IPv6 SARIF URIs, and gated `3fff::/20` + `2001:db8::/32` under `--allow-private` (proved in [Kani](https://github.com/model-checking/kani) `S3b`). | [#8](https://github.com/leifdavisson/cipher-sentinel/pull/8) |
-| **Beta Five-Milestone Hardening (`0.1.0-beta.1-rc.1`)** | TLS 1.3 FIPS `P-256` appliances sending `HelloRetryRequest` fell back to `StubPending`; SSH `exchange_ssh_kexinit` split early on [RFC 4253 §4.2](https://www.rfc-editor.org/rfc/rfc4253#section-4.2) pre-banner warning lines; CLI lacked bounded CIDR / `--targets-file` expansion and structure-aware parser fuzzing / hostile tarpit torture suites. | Implemented single-connection TLS 1.3 `HelloRetryRequest` (`message_hash` + `cookie` echo) + [`p256`](https://github.com/RustCrypto/elliptic-curves) cert decryption (verified live vs. [OpenSSL 3](https://www.openssl.org/) `s_server -tls1_3 -curves P-256` over IPv6 `[3fff:172:20:20::1]`); added Kani proof **#13 (`S9`)** for bounded CIDR + `-T`/`--max-hosts`; fixed SSH pre-banner/tarpit framing; and passed `5,000,000+` fuzz mutations, `-j 16` hostile torture suite, and `254`-host `/24` scale validation (`10.14s`). | [#9](https://github.com/leifdavisson/cipher-sentinel/pull/9) |
+| **Beta Five-Milestone Hardening (`0.1.0-beta.1`)** | TLS 1.3 FIPS `P-256` appliances sending `HelloRetryRequest` fell back to `StubPending`; SSH `exchange_ssh_kexinit` split early on [RFC 4253 §4.2](https://www.rfc-editor.org/rfc/rfc4253#section-4.2) pre-banner warning lines; CLI lacked bounded CIDR / `--targets-file` expansion and structure-aware parser fuzzing / hostile tarpit torture suites. | Implemented single-connection TLS 1.3 `HelloRetryRequest` (`message_hash` + `cookie` echo) + [`p256`](https://github.com/RustCrypto/elliptic-curves) cert decryption (verified live vs. [OpenSSL 3](https://www.openssl.org/) `s_server -tls1_3 -curves P-256` over IPv6 `[3fff:172:20:20::1]`); added Kani proof **#13 (`S9`)** for bounded CIDR + `-T`/`--max-hosts`; fixed SSH pre-banner/tarpit framing; and passed `5,000,000+` fuzz mutations, `-j 16` hostile torture suite, and `254`-host `/24` scale validation (`10.14s`). | [#9](https://github.com/leifdavisson/cipher-sentinel/pull/9) |
 
 ---
 
@@ -42,16 +42,16 @@
 
 | Artifact | Target Triple | Builder Runner | Verification Status |
 |----------|---------------|----------------|---------------------|
-| `sentinel-linux-x86_64.tar.gz` | `x86_64-unknown-linux-musl` | `ubuntu-latest` (x86_64) | **Executed natively** (`--version` == `sentinel 0.1.0-beta.1-rc.1`, `rules-validate`, archive contents & SHA-256 verified) |
-| `sentinel-linux-aarch64.tar.gz` | `aarch64-unknown-linux-musl` | `ubuntu-24.04-arm` (ARM64) | **Executed natively** (`--version` == `sentinel 0.1.0-beta.1-rc.1`, `rules-validate`, archive contents & SHA-256 verified) |
-| `sentinel-windows-x86_64.zip` | `x86_64-pc-windows-msvc` | `windows-latest` (x86_64) | **Executed natively** (`--version` == `sentinel 0.1.0-beta.1-rc.1`, `rules-validate`, archive contents & SHA-256 verified) |
-| `sentinel-macos-aarch64.tar.gz` | `aarch64-apple-darwin` | `macos-latest` (ARM64) | **Executed natively** (`--version` == `sentinel 0.1.0-beta.1-rc.1`, `rules-validate`, archive contents & SHA-256 verified) |
+| `sentinel-linux-x86_64.tar.gz` | `x86_64-unknown-linux-musl` | `ubuntu-latest` (x86_64) | **Executed natively** (`--version` == `sentinel 0.1.0-beta.1`, `rules-validate`, archive contents & SHA-256 verified) |
+| `sentinel-linux-aarch64.tar.gz` | `aarch64-unknown-linux-musl` | `ubuntu-24.04-arm` (ARM64) | **Executed natively** (`--version` == `sentinel 0.1.0-beta.1`, `rules-validate`, archive contents & SHA-256 verified) |
+| `sentinel-windows-x86_64.zip` | `x86_64-pc-windows-msvc` | `windows-latest` (x86_64) | **Executed natively** (`--version` == `sentinel 0.1.0-beta.1`, `rules-validate`, archive contents & SHA-256 verified) |
+| `sentinel-macos-aarch64.tar.gz` | `aarch64-apple-darwin` | `macos-latest` (ARM64) | **Executed natively** (`--version` == `sentinel 0.1.0-beta.1`, `rules-validate`, archive contents & SHA-256 verified) |
 | `sentinel-macos-x86_64.tar.gz` | `x86_64-apple-darwin` | `macos-latest` (ARM64 cross) | **`build-only`** (Mach-O `x86_64` header, archive contents & SHA-256 verified; not executed on native Intel macOS hardware) |
 | `sentinel-windows-aarch64.zip` | `aarch64-pc-windows-msvc` | `windows-latest` (x86_64 cross) | **`build-only`** (PE32+ `0xAA64` ARM64 header, archive contents & SHA-256 verified; not executed on native Windows ARM64 hardware) |
 
 ---
 
-## 4. What Remains Open After `0.1.0-beta.1-rc.1` (Post-Beta / `v0.2.0` Scope)
+## 4. What Remains Open After `0.1.0-beta.1` (Post-Beta / `v0.2.0` Scope)
 
 1. **Optional TLS 1.3 Extensions:** [RFC 8879](https://www.rfc-editor.org/rfc/rfc8879.html) `compress_certificate` (`0x001B`), `secp384r1` (`P-384`), and `TLS_AES_128_CCM_SHA256` (`0x1304`) remain graceful `CertCollectionStatus::StubPending` diagnostics (preserving cleartext `ServerHello` protocol/cipher/group telemetry).
 2. **STARTTLS Pre-Negotiation:** Opportunistic `STARTTLS` for SMTP (`587`), PostgreSQL (`5432`), and LDAP (`389`) is planned for `v0.2.0`.
