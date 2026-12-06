@@ -375,9 +375,16 @@ fn enterprise_254_host_slash24_scale_sweep_validates_cbom_sarif_html_in_bounded_
         "stderr: {}",
         String::from_utf8_lossy(&cbom_out.stderr)
     );
+    // Windows Winsock retries local closed ports for ~2.0s before returning WSAECONNREFUSED (`10061`):
+    // 214 refused targets across 16 workers = ceil(214 / 16) = 14 waves * ~2.05s = ~28.7s on Windows vs ~10.1s on Linux/macOS!
+    let max_expected = if cfg!(windows) {
+        Duration::from_secs(45)
+    } else {
+        Duration::from_secs(20)
+    };
     assert!(
-        cbom_elapsed < Duration::from_secs(20),
-        "254-host /24 sweep took {cbom_elapsed:?} (expected < 20s with 40ms per-IP pacing)"
+        cbom_elapsed < max_expected,
+        "254-host /24 sweep took {cbom_elapsed:?} (expected < {max_expected:?})"
     );
 
     // Also export SARIF and HTML on the 254-host set to verify schema + CSP + deduplication at scale
