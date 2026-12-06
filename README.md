@@ -82,7 +82,12 @@ sentinel scan --local /etc/ssh --local /etc/ssl/certs --format terminal
 
 ## Contributing & Open Roadmap
 
-Read [`CONTRIBUTING.md`](CONTRIBUTING.md), [`AGENTS.md`](AGENTS.md), [`PROOF.md`](PROOF.md), [`docs/OPERATIONS.md`](docs/OPERATIONS.md), and [`docs/SAFETY.md`](docs/SAFETY.md) before opening a pull request:
+Read [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CLA.md`](CLA.md), [`AGENTS.md`](AGENTS.md), [`CLAUDE.md`](CLAUDE.md), [`SKILLS.md`](SKILLS.md), [`PROOF.md`](PROOF.md), [`docs/OPERATIONS.md`](docs/OPERATIONS.md), and [`docs/SAFETY.md`](docs/SAFETY.md) before opening a pull request.
+
+> **Using AI Coding Agents (including [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview), Codex, Antigravity, or Cursor)?**
+> All human and AI-assisted contributions **must** be licensed exclusively under **[GNU AGPLv3 (`AGPL-3.0-only`)](https://www.gnu.org/licenses/agpl-3.0.html)**, carry `SPDX-License-Identifier: AGPL-3.0-only` on every new file, and have the human contributor confirm [`CLA.md`](CLA.md) (`AGPL-3.0-only`) in the Pull Request checklist before merge. Start by loading [`CLAUDE.md`](CLAUDE.md), [`AGENTS.md`](AGENTS.md), and [`SKILLS.md`](SKILLS.md).
+
+Open roadmap items:
 - **TLS 1.3 Optional Extensions (`crates/sentinel-core/src/tls13_decrypt.rs`):** [RFC 8879](https://www.rfc-editor.org/rfc/rfc8879.html) `compress_certificate` decoding and `secp384r1` (`P-384`) / `TLS_AES_128_CCM_SHA256` (`0x1304`) AEAD support.
 - **STARTTLS Protocol Adapters:** Non-intrusive pre-TLS negotiation for SMTP (`587`), PostgreSQL (`5432`), and LDAP (`389`).
 - **Expanded Verification:** Optional unbounded deductive specifications with [Verus](https://github.com/verus-lang/verus).
