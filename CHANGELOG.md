@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-alpha.2-rc.2] - 2026-12-05
+
+### Added
+- **TLS 1.2 `ServerKeyExchange` Inspection & 12th [Kani](https://github.com/model-checking/kani) Proof:** Zero-heap `parse_tls12_server_key_exchange` in `sentinel-verified` (`prove_tls12_server_key_exchange_parser_no_panic`, `0.53s`) reporting TLS 1.2 ECDHE curves (`X25519`, `secp256r1`, etc.) and flagging `< 2048`-bit finite-field Diffie-Hellman primes (`TLS-WEAK-FFDHE-PARAMS`).
+- **Certificate Lifecycle, CA Chain Roles & SAN Hostname Verification:** Extracted X.509 `BasicConstraints` (`CA:TRUE`), `CertChainRole` (`Leaf`, `IntermediateCa`, `RootCa`), and RFC 6125 wildcard SAN matching via [`x509-parser`](https://github.com/rusticata/x509-parser), adding `CERT-EXPIRED`, `CERT-NOT-YET-VALID`, `CERT-HOSTNAME-MISMATCH`, and `CA-TRUST-WEAK-RSA-1024` while scoping [Certbot](https://github.com/certbot/certbot) renewal rules strictly to subscriber `Leaf` certificates.
+- **Bounded Multi-Target Worker Pool (`--concurrency` / `-j`):** `std::thread::scope` worker pool (`1..=32`, default `4`) with shared global `RateLimiter` and per-IP `40ms` burst pacing.
+- **Rust Workspace Scaffolding & [AGENTS.md](https://agents.md/):** Added `AGENTS.md`, `rustfmt.toml`, `Makefile`, `rust-version = "1.85"`, CI `cargo fmt --check` & `rustdoc` gates, modularized `sentinel-cli` (`cli`, `config`, `error`, `commands/*`), shared `sentinel-testgen` synthetic fixture crate, runnable `inspect_cert_chain` example, and Sans-I/O wire microbenchmarks (`cargo bench`).
+
+### Fixed
+- **Protocol-Specific SSH & SHA-1 Remediation:** Split `SSH-DEPRECATED-DSA-OR-SHA1-KEX` and `CERT-WEAK-SHA1-SIGNATURE` out of `LEGACY-PROTOCOL-OR-BROKEN-CIPHER` so [OpenSSH](https://www.openssh.com/), Junos, EOS, and RouterOS endpoints never receive Nginx `ssl_protocols` steps.
+- **Cycle-Safe `--local` Symlink & Combined-PEM Handling:** Resolved explicit root `--local` targets and symlinked regular files (such as `/etc/ssl/certs` -> `ca-bundle.crt` on Fedora/RHEL) deduplicated by canonical path while blocking directory symlink cycles, inspecting both certs and keys in combined `.pem` files, and recording `PermissionDenied` (`EACCES`) counts honored by `--fail-on`.
+- **CBOM Deduplication & GitHub Code Scanning SARIF 2.1.0:** Deduplicated repeated certificate/algorithm components across multi-probe CBOMs, populated SARIF `tool.driver.rules` (`security-severity`), normalized RFC 3986 `tls://`/`ssh://`/`file://` URIs, and extracted `:line` suffixes into `region.startLine`.
+
 ## [0.1.0-alpha.2-rc.1] - 2026-12-05
 
 ### Fixed

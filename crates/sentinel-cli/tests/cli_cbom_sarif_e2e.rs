@@ -607,10 +607,18 @@ fn sarif_cli_output_validates_against_pinned_schema() {
 
     let doc: Value = serde_json::from_str(&fs::read_to_string(&sarif_out).unwrap()).unwrap();
     assert_eq!(doc["version"], "2.1.0");
+    let rules = doc["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .expect("SARIF driver.rules must be populated");
+    assert!(rules.iter().any(|r| {
+        r["id"] == "RSA-1024-KEY-OR-CERT" && r["properties"]["security-severity"] == "9.0"
+    }));
     let results = doc["runs"][0]["results"].as_array().unwrap();
-    assert!(results
-        .iter()
-        .any(|r| { r["ruleId"] == "RSA-1024-KEY-OR-CERT" && r["level"] == "error" }));
+    assert!(results.iter().any(|r| {
+        r["ruleId"] == "RSA-1024-KEY-OR-CERT"
+            && r["level"] == "error"
+            && r["locations"][0]["physicalLocation"]["region"]["startLine"] == 1
+    }));
 
     if Command::new("python3")
         .args(["-c", "import jsonschema"])

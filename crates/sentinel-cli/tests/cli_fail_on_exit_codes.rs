@@ -6,29 +6,11 @@
 use std::fs;
 use std::process::Command;
 
-use base64::Engine;
+use sentinel_testgen::make_synthetic_ssh_rsa_pub;
 use serde_json::Value;
 
 fn sentinel_bin() -> &'static str {
     env!("CARGO_BIN_EXE_sentinel")
-}
-
-fn make_synthetic_ssh_rsa_pub(bits: usize, comment: &str) -> String {
-    let mut blob = Vec::new();
-    blob.extend_from_slice(&7u32.to_be_bytes());
-    blob.extend_from_slice(b"ssh-rsa");
-    blob.extend_from_slice(&3u32.to_be_bytes());
-    blob.extend_from_slice(&[0x01, 0x00, 0x01]);
-    let byte_len = bits / 8;
-    let mut modulus = vec![0u8; byte_len + 1];
-    modulus[1] = 0x80;
-    modulus[byte_len] = 0x01;
-    blob.extend_from_slice(&(modulus.len() as u32).to_be_bytes());
-    blob.extend_from_slice(&modulus);
-    format!(
-        "ssh-rsa {} {comment}",
-        base64::engine::general_purpose::STANDARD.encode(&blob)
-    )
 }
 
 #[test]

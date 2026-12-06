@@ -22,8 +22,8 @@
 3. **TLS 1.3 Handshake Reassembly & Early Transport Exit:**
    - TLS 1.3 encrypted handshake records are reassembled across multiple records up to `MAX_HANDSHAKE_BYTES` (`128 KiB`) and `--timeout-ms` until the complete `Certificate` message arrives. If a chain exceeds the byte or time bound before completion, `cert_status` explicitly reports `Incomplete` rather than silently reporting zero certificates.
    - Once `Certificate` is collected, `sentinel` closes the TCP socket (`Shutdown::Both`) as an **intentional early probe exit** prior to `ClientFinished`, never transmitting an unencrypted TLS 1.2 `close_notify` alert into an active TLS 1.3 cipher state.
-4. **Execution Concurrency Note (`v0.1.0-alpha`):**
-   - Network targets in a single CLI invocation are currently processed sequentially under the global `RateLimiter` (`--max-rps`). Multi-target parallel worker pools are tracked separately from these transport correctness guarantees.
+4. **Bounded Multi-Target Concurrency (`--concurrency` / `-j`):**
+   - Multiple network targets are scanned across a bounded `std::thread::scope` worker pool (`--concurrency <1..=32>`, default `4`, preserving input target order) coordinated by a shared global `RateLimiter` (`--max-rps`) and a `40ms` per-IP burst spacer so virtual hosts sharing one IP do not trip upstream connection rate limits. Pass `-j 1` for strictly sequential execution.
 
 ---
 

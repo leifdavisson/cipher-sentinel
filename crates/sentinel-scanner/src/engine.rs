@@ -183,9 +183,9 @@ pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, sentinel_rules
         }
     } else {
         // Bounded std::thread::scope worker pool preserving exact input target ordering
+        type WorkerSlot = Option<(TargetScanOutcome, Vec<Finding>)>;
         let next_idx = AtomicUsize::new(0);
-        let slots: Mutex<Vec<Option<(TargetScanOutcome, Vec<Finding>)>>> =
-            Mutex::new(vec![None; config.targets.len()]);
+        let slots: Mutex<Vec<WorkerSlot>> = Mutex::new(vec![None; config.targets.len()]);
 
         thread::scope(|s| {
             for _ in 0..worker_count {

@@ -865,9 +865,11 @@ dependencies = [
  "sentinel-output",
  "sentinel-rules",
  "sentinel-scanner",
+ "sentinel-testgen",
  "sentinel-verified",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "toml",
 ]
 
@@ -930,6 +932,7 @@ dependencies = [
  "rand",
  "sentinel-core",
  "sentinel-rules",
+ "sentinel-testgen",
  "sentinel-verified",
  "serde",
  "sha2",

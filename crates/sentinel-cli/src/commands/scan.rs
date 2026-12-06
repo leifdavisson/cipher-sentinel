@@ -1,0 +1,89 @@
+// Copyright (C) 2026 Cipher Sentinel Contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+use std::fs;
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+use sentinel_core::tls_prober::CertCollectionStatus;
+use sentinel_output::cbom::render_cbom_json;
+use sentinel_output::json::render_report_json;
+use sentinel_output::sarif::render_sarif_json;
+use sentinel_output::terminal::render_terminal_report;
+use sentinel_rules::Severity;
+use sentinel_scanner::engine::{execute_scan, ScanReport};
+
+use crate::cli::{CliOutputFormat, ScanArgs};
+use crate::config::resolve_scan_plan;
+use crate::error::{CliError, EXIT_OPERATIONAL_OR_INCOMPLETE, EXIT_POLICY_VIOLATION};
+use crate::sandbox;
+
+pub fn evaluate_exit_code(report: &ScanReport, fail_on: Option<Severity>) -> ExitCode {
+    let Some(threshold) = fail_on else {
+        return ExitCode::SUCCESS;
+    };
+
+    if report.findings.iter().any(|f| f.severity >= threshold) {
+        return ExitCode::from(EXIT_POLICY_VIOLATION);
+    }
+
+    let any_incomplete_target = report.target_outcomes.iter().any(|t| {
+        let no_probes_succeeded = t.tls_probes.is_empty() && t.ssh_probe.is_none();
+        let has_incomplete_cert = t.tls_probes.iter().any(|p| {
+            matches!(
+                p.cert_status,
+                CertCollectionStatus::Incomplete { .. } | CertCollectionStatus::StubPending { .. }
+            )
+        });
+        (t.skipped_or_error.is_some() && no_probes_succeeded) || has_incomplete_cert
+    });
+
+    if any_incomplete_target || report.local_permission_denied_count > 0 {
+        return ExitCode::from(EXIT_OPERATIONAL_OR_INCOMPLETE);
+    }
+
+    ExitCode::SUCCESS
+}
+
+pub fn execute(args: ScanArgs) -> Result<ExitCode, CliError> {
+    let plan = resolve_scan_plan(args)?;
+
+    if plan.job.targets.is_empty() && !plan.job.local_paths.is_empty() {
+        let _sandbox_status = sandbox::apply_local_only_network_sandbox();
+    }
+
+    let report =
+        execute_scan(&plan.job).map_err(|e| CliError::Operational(format!("Scan failed: {e}")))?;
+
+    let text = match plan.format {
+        CliOutputFormat::Terminal => Ok(render_terminal_report(&report)),
+        CliOutputFormat::Json => render_report_json(&report),
+        CliOutputFormat::Cbom => render_cbom_json(&report),
+        CliOutputFormat::Sarif => render_sarif_json(&report),
+    }
+    .map_err(|e| CliError::Operational(format!("Serialization error: {e}")))?;
+
+    if let Some(out_path) = &plan.output {
+        fs::write(out_path, &text).map_err(|e| {
+            CliError::Operational(format!(
+                "Failed writing output to {}: {e}",
+                out_path.display()
+            ))
+        })?;
+    } else {
+        let mut stdout = io::stdout().lock();
+        stdout
+            .write_all(text.as_bytes())
+            .and_then(|()| {
+                if !text.ends_with('\n') {
+                    stdout.write_all(b"\n")
+                } else {
+                    Ok(())
+                }
+            })
+            .and_then(|()| stdout.flush())
+            .map_err(|e| CliError::Operational(format!("Failed writing output to stdout: {e}")))?;
+    }
+
+    Ok(evaluate_exit_code(&report, plan.fail_on))
+}

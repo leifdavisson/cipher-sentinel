@@ -105,6 +105,19 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
         let _ = writeln!(out);
     }
 
+    if !report.local_skipped.is_empty() || report.local_permission_denied_count > 0 {
+        let _ = writeln!(
+            out,
+            "--- Skipped Local Paths ({} recorded, {} permission denied) ---",
+            report.local_skipped.len(),
+            report.local_permission_denied_count
+        );
+        for sk in report.local_skipped.iter().take(10) {
+            let _ = writeln!(out, "* [{:?}] {}", sk.reason, sk.path);
+        }
+        let _ = writeln!(out);
+    }
+
     let _ = writeln!(
         out,
         "--- Findings & Remediation Breadcrumbs ({}) ---",

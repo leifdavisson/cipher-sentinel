@@ -6,6 +6,8 @@
 //! certificate validity timestamps, CycloneDX 1.6 primitive enums (`key-agree`, `kem`, `combiner`,
 //! `pke`, `signature`), and exports TLS, SSH, and local cryptographic observations.
 
+use std::collections::HashMap;
+
 use chrono::SecondsFormat;
 use sentinel_scanner::engine::ScanReport;
 use serde::Serialize;
@@ -212,77 +214,96 @@ fn classify_public_key_primitive(alg: &str) -> (&'static str, u8) {
     }
 }
 
-fn emit_algo_component(
-    components: &mut Vec<CbomComponent>,
-    idx: &mut usize,
-    name: String,
-    description: Option<String>,
-    primitive: &str,
-    param_set: Option<String>,
-    qlevel: u8,
-) -> String {
-    let bom_ref = format!("crypto-alg-{}", *idx);
-    *idx += 1;
-    components.push(CbomComponent {
-        r#type: "cryptographic-asset",
-        bom_ref: bom_ref.clone(),
-        name,
-        description,
-        crypto_properties: CryptoProperties {
-            asset_type: "algorithm".to_string(),
-            oid: None,
-            algorithm_properties: Some(AlgorithmProperties {
-                primitive: primitive.to_string(),
-                parameter_set_identifier: param_set,
-                nist_quantum_security_level: qlevel,
-            }),
-            certificate_properties: None,
-            related_crypto_material_properties: None,
-            protocol_properties: None,
-        },
-    });
-    bom_ref
+type AlgoCacheKey = (String, String, Option<String>, u8);
+
+struct CbomBuilder {
+    components: Vec<CbomComponent>,
+    alg_cache: HashMap<AlgoCacheKey, String>,
+    cert_cache: HashMap<String, String>,
+    idx: usize,
 }
 
-fn emit_kex_with_constituents(
-    components: &mut Vec<CbomComponent>,
-    idx: &mut usize,
-    name: &str,
-    context_desc: String,
-) -> Vec<String> {
-    let mut refs = Vec::new();
-    let cls = classify_kex_or_group(name);
-    let primary_ref = emit_algo_component(
-        components,
-        idx,
-        name.to_string(),
-        Some(context_desc.clone()),
-        cls.primitive,
-        Some(name.to_string()),
-        cls.qlevel,
-    );
-    refs.push(primary_ref);
-
-    for &(c_name, c_prim, c_param, c_qlevel) in cls.hybrid_constituents {
-        let c_ref = emit_algo_component(
-            components,
-            idx,
-            c_name.to_string(),
-            Some(format!(
-                "Constituent {c_prim} of hybrid combiner {name} ({context_desc})"
-            )),
-            c_prim,
-            Some(c_param.to_string()),
-            c_qlevel,
-        );
-        refs.push(c_ref);
+impl CbomBuilder {
+    fn new() -> Self {
+        Self {
+            components: Vec::new(),
+            alg_cache: HashMap::new(),
+            cert_cache: HashMap::new(),
+            idx: 1,
+        }
     }
-    refs
+
+    fn emit_algo(
+        &mut self,
+        name: String,
+        description: Option<String>,
+        primitive: &str,
+        param_set: Option<String>,
+        qlevel: u8,
+    ) -> String {
+        let cache_key = (
+            name.clone(),
+            primitive.to_string(),
+            param_set.clone(),
+            qlevel,
+        );
+        if let Some(existing_ref) = self.alg_cache.get(&cache_key) {
+            return existing_ref.clone();
+        }
+        let bom_ref = format!("crypto-alg-{}", self.idx);
+        self.idx += 1;
+        self.components.push(CbomComponent {
+            r#type: "cryptographic-asset",
+            bom_ref: bom_ref.clone(),
+            name,
+            description,
+            crypto_properties: CryptoProperties {
+                asset_type: "algorithm".to_string(),
+                oid: None,
+                algorithm_properties: Some(AlgorithmProperties {
+                    primitive: primitive.to_string(),
+                    parameter_set_identifier: param_set,
+                    nist_quantum_security_level: qlevel,
+                }),
+                certificate_properties: None,
+                related_crypto_material_properties: None,
+                protocol_properties: None,
+            },
+        });
+        self.alg_cache.insert(cache_key, bom_ref.clone());
+        bom_ref
+    }
+
+    fn emit_kex_with_constituents(&mut self, name: &str, context_desc: String) -> Vec<String> {
+        let mut refs = Vec::new();
+        let cls = classify_kex_or_group(name);
+        let primary_ref = self.emit_algo(
+            name.to_string(),
+            Some(context_desc.clone()),
+            cls.primitive,
+            Some(name.to_string()),
+            cls.qlevel,
+        );
+        refs.push(primary_ref);
+
+        for &(c_name, c_prim, c_param, c_qlevel) in cls.hybrid_constituents {
+            let c_ref = self.emit_algo(
+                c_name.to_string(),
+                Some(format!(
+                    "Constituent {c_prim} of hybrid combiner {name} ({context_desc})"
+                )),
+                c_prim,
+                Some(c_param.to_string()),
+                c_qlevel,
+            );
+            refs.push(c_ref);
+        }
+        refs
+    }
 }
 
 pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error> {
-    let mut components = Vec::new();
-    let mut idx = 1usize;
+    let mut b = CbomBuilder::new();
 
     for target in &report.target_outcomes {
         // 1. Export TLS probe observations
@@ -290,9 +311,7 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
             let mut proto_refs = Vec::new();
 
             if let Some(group) = &probe.negotiated_group {
-                let kex_refs = emit_kex_with_constituents(
-                    &mut components,
-                    &mut idx,
+                let kex_refs = b.emit_kex_with_constituents(
                     group,
                     format!("Negotiated TLS key exchange on {}", target.target),
                 );
@@ -300,11 +319,22 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
             }
 
             for cert in &probe.certificates {
+                let cert_dedup_key = cert.sha256_fingerprint.clone().unwrap_or_else(|| {
+                    format!(
+                        "{}:{}:{:?}:{:?}",
+                        target.target, cert.algorithm, cert.key_size_bits, cert.subject
+                    )
+                });
+                if let Some(existing_cert_ref) = b.cert_cache.get(&cert_dedup_key) {
+                    if !proto_refs.contains(existing_cert_ref) {
+                        proto_refs.push(existing_cert_ref.clone());
+                    }
+                    continue;
+                }
+
                 let (pk_prim, pk_qlevel) = classify_public_key_primitive(&cert.algorithm);
-                let param = cert.key_size_bits.map(|b| b.to_string());
-                let spki_alg_ref = emit_algo_component(
-                    &mut components,
-                    &mut idx,
+                let param = cert.key_size_bits.map(|bits| bits.to_string());
+                let spki_alg_ref = b.emit_algo(
                     cert.algorithm.clone(),
                     Some(format!(
                         "Certificate subject public-key algorithm on {}",
@@ -315,9 +345,9 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
                     pk_qlevel,
                 );
 
-                let spki_key_ref = format!("crypto-key-{idx}");
-                idx += 1;
-                components.push(CbomComponent {
+                let spki_key_ref = format!("crypto-key-{}", b.idx);
+                b.idx += 1;
+                b.components.push(CbomComponent {
                     r#type: "cryptographic-asset",
                     bom_ref: spki_key_ref.clone(),
                     name: format!("{} Public Key ({})", cert.algorithm, target.target),
@@ -337,9 +367,7 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
                 });
 
                 let sig_alg_ref = cert.signature_algorithm.as_ref().map(|sig_name| {
-                    emit_algo_component(
-                        &mut components,
-                        &mut idx,
+                    b.emit_algo(
                         sig_name.clone(),
                         Some(format!(
                             "Certificate signature algorithm on {}",
@@ -353,11 +381,11 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
 
                 let bits_label = cert
                     .key_size_bits
-                    .map(|b| b.to_string())
+                    .map(|bits| bits.to_string())
                     .unwrap_or_else(|| "unknown".to_string());
-                let cert_ref = format!("crypto-cert-{idx}");
-                idx += 1;
-                components.push(CbomComponent {
+                let cert_ref = format!("crypto-cert-{}", b.idx);
+                b.idx += 1;
+                b.components.push(CbomComponent {
                     r#type: "cryptographic-asset",
                     bom_ref: cert_ref.clone(),
                     name: format!(
@@ -381,12 +409,13 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
                         protocol_properties: None,
                     },
                 });
+                b.cert_cache.insert(cert_dedup_key, cert_ref.clone());
                 proto_refs.push(cert_ref);
             }
 
-            let proto_ref = format!("crypto-proto-{idx}");
-            idx += 1;
-            components.push(CbomComponent {
+            let proto_ref = format!("crypto-proto-{}", b.idx);
+            b.idx += 1;
+            b.components.push(CbomComponent {
                 r#type: "cryptographic-asset",
                 bom_ref: proto_ref,
                 name: format!("{} @ {}", probe.negotiated_version, target.target),
@@ -413,13 +442,10 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
         if let Some(ssh) = &target.ssh_probe {
             let mut ssh_refs = Vec::new();
             for kex_alg in &ssh.kex_algorithms {
-                // Skip OpenSSH pseudo-signaling extension tokens (not cryptographic algorithms)
                 if kex_alg.starts_with("ext-info-") || kex_alg.starts_with("kex-strict-") {
                     continue;
                 }
-                let refs = emit_kex_with_constituents(
-                    &mut components,
-                    &mut idx,
+                let refs = b.emit_kex_with_constituents(
                     kex_alg,
                     format!("Offered SSH KEX algorithm on {}", target.target),
                 );
@@ -427,9 +453,7 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
             }
 
             for hk_alg in &ssh.host_key_algorithms {
-                let hk_ref = emit_algo_component(
-                    &mut components,
-                    &mut idx,
+                let hk_ref = b.emit_algo(
                     hk_alg.clone(),
                     Some(format!(
                         "Offered SSH server host-key algorithm on {}",
@@ -448,9 +472,9 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
                 ssh.server_banner.clone()
             };
 
-            let proto_ref = format!("crypto-proto-{idx}");
-            idx += 1;
-            components.push(CbomComponent {
+            let proto_ref = format!("crypto-proto-{}", b.idx);
+            b.idx += 1;
+            b.components.push(CbomComponent {
                 r#type: "cryptographic-asset",
                 bom_ref: proto_ref,
                 name: format!("SSH @ {}", target.target),
@@ -475,10 +499,8 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
     // 3. Export local cryptographic file discoveries
     for local in &report.local_discoveries {
         let (prim, qlevel) = classify_public_key_primitive(&local.key_info.algorithm);
-        let param = local.key_info.key_size_bits.map(|b| b.to_string());
-        let alg_ref = emit_algo_component(
-            &mut components,
-            &mut idx,
+        let param = local.key_info.key_size_bits.map(|bits| bits.to_string());
+        let alg_ref = b.emit_algo(
             local.key_info.algorithm.clone(),
             Some(format!("{} algorithm at {}", local.asset_kind, local.path)),
             prim,
@@ -486,18 +508,18 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
             qlevel,
         );
 
-        let mat_type = if local.asset_kind.contains("private-key") {
+        let mat_type = if local.asset_kind.is_private_key() {
             "private-key"
         } else {
             "public-key"
         };
         let name_label = match local.key_info.key_size_bits {
-            Some(b) => format!("{}-{b}", local.key_info.algorithm),
+            Some(bits) => format!("{}-{bits}", local.key_info.algorithm),
             None => format!("{} (size unknown)", local.key_info.algorithm),
         };
-        let mat_ref = format!("crypto-local-{idx}");
-        idx += 1;
-        components.push(CbomComponent {
+        let mat_ref = format!("crypto-local-{}", b.idx);
+        b.idx += 1;
+        b.components.push(CbomComponent {
             r#type: "cryptographic-asset",
             bom_ref: mat_ref,
             name: name_label,
@@ -516,6 +538,8 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
             },
         });
     }
+
+    let components = b.components;
 
     let bom = CycloneDxBom {
         schema: "http://cyclonedx.org/schema/bom-1.6.schema.json",
@@ -546,7 +570,7 @@ mod tests {
     use sentinel_core::cert_inspector::{KeyContextKind, PublicKeyInventory};
     use sentinel_core::ssh_prober::SshProbeSummary;
     use sentinel_scanner::engine::TargetScanOutcome;
-    use sentinel_scanner::local_fs::LocalAssetDiscovery;
+    use sentinel_scanner::local_fs::{LocalAssetDiscovery, LocalAssetKind};
 
     #[test]
     fn emits_valid_primitives_and_exports_ssh_observations() {
@@ -577,21 +601,17 @@ mod tests {
             }],
             local_discoveries: vec![LocalAssetDiscovery {
                 path: "/etc/ssh/ssh_host_rsa_key.pub:1".to_string(),
-                asset_kind: "ssh-public-key".to_string(),
+                asset_kind: LocalAssetKind::SshPublicKey,
                 key_info: PublicKeyInventory {
                     algorithm: "RSA".to_string(),
                     key_size_bits: Some(1024),
                     context_kind: KeyContextKind::SshHostOrAuthorizedKey,
-                    sha256_fingerprint: None,
-                    parse_note: None,
-                    signature_algorithm: None,
                     subject: Some("root@legacy".to_string()),
-                    issuer: None,
-                    not_before_rfc3339: None,
-                    not_after_rfc3339: None,
-                    san_dns_names: Vec::new(),
+                    ..Default::default()
                 },
             }],
+            local_skipped: Vec::new(),
+            local_permission_denied_count: 0,
             findings: Vec::new(),
         };
 
