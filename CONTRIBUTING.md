@@ -12,7 +12,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo test --workspace
-cargo deny check licenses bans sources
+cargo deny check licenses bans sources advisories
 cargo vet --locked
 cargo kani -p sentinel-verified
 ```

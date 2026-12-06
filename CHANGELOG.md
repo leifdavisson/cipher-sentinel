@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0-beta.2] - 2026-12-06
+
 ### Added
 - **`--allow-loopback`** (also `allow_loopback` in the TOML config): scan services on the scanning host itself (`127.0.0.0/8`, `::1`). Implies `--allow-private`. New `IpPolicy::AllowEnterprisePrivateAndLoopback`; link-local and cloud metadata stay blocked.
 - **Single-Connection TLS 1.3 `HelloRetryRequest` Decryption Across All PQC & NIST Groups (`#12`, with [`@marcopoveiro`](https://github.com/marcopoveiro)):** Added pure-Rust [`p384`](https://github.com/RustCrypto/elliptic-curves) (`secp384r1`) and lazy `OnceLock` ephemeral key generation so [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html) hybrids (`SecP256r1MLKEM768` `0x11EB`, `SecP384r1MLKEM1024` `0x11ED`), standalone [NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) [`MLKEM512` / `MLKEM768` / `MLKEM1024`](https://datatracker.ietf.org/doc/draft-ietf-tls-mlkem/) (`0x0200..=0x0202`), and `secp384r1` (`0x0018`) complete `ClientHello2` on the **same TCP socket** (`connections_used == 1`) and decrypt the X.509 certificate chain (`CertCollectionStatus::Complete`), keeping `--fail-on` CI gates green instead of returning `StubPending` (exit code `3`).

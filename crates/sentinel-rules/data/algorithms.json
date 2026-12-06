@@ -241,9 +241,9 @@
       ]
     },
     {
-      "name": "SLH-DSA",
+      "name": "SLH-DSA-128",
       "primitive": "signature",
-      "nist_quantum_security_level": 5,
+      "nist_quantum_security_level": 1,
       "cnsa2_approved": false,
       "key_sizes": [
         {
@@ -252,8 +252,16 @@
           "classical_security_level": 128,
           "deprecated": null,
           "disallowed": null,
-          "replacement": null
-        },
+          "replacement": "Note: Meets NIST FIPS 205 Level 1; prefer SLH-DSA-192 (Level 3) or SLH-DSA-256 (Level 5) for higher-assurance PKI"
+        }
+      ]
+    },
+    {
+      "name": "SLH-DSA-192",
+      "primitive": "signature",
+      "nist_quantum_security_level": 3,
+      "cnsa2_approved": false,
+      "key_sizes": [
         {
           "bits": 384,
           "risk": "SAFE",
@@ -261,7 +269,15 @@
           "deprecated": null,
           "disallowed": null,
           "replacement": null
-        },
+        }
+      ]
+    },
+    {
+      "name": "SLH-DSA-256",
+      "primitive": "signature",
+      "nist_quantum_security_level": 5,
+      "cnsa2_approved": false,
+      "key_sizes": [
         {
           "bits": 512,
           "risk": "SAFE",
