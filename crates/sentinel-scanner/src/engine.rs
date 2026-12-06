@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -273,18 +273,8 @@ fn scan_single_network_target(
     raw_target: &str,
     cfg: &NetworkWorkerConfig<'_>,
 ) -> (TargetScanOutcome, Vec<Finding>) {
-    let (stripped_target, has_ssh_scheme) = match raw_target.strip_prefix("ssh://") {
-        Some(rest) => (rest, true),
-        None => (raw_target, false),
-    };
-    let normalized = if stripped_target.contains(':') {
-        stripped_target.to_string()
-    } else if has_ssh_scheme {
-        format!("{stripped_target}:22")
-    } else {
-        format!("{stripped_target}:443")
-    };
-    let sni_host = extract_sni_hostname(&normalized);
+    let (normalized, has_ssh_scheme, sni_host) =
+        normalize_network_target(raw_target, cfg.force_ssh);
 
     let candidate_addrs: Vec<SocketAddr> = match normalized.to_socket_addrs() {
         Ok(iter) => {
@@ -652,6 +642,46 @@ fn scan_target_with_pacer(
     }
 }
 
+/// Normalizes user-supplied network target strings (`host`, `host:port`, `ssh://host[:port]`,
+/// `tls://host[:port]`, bare IPv6 `2606:4700:4700::1111`, portless bracketed `[2606:4700:4700::1111]`,
+/// or `[ipv6]:port`) into a valid `ToSocketAddrs` string, SSH scheme flag, and optional SNI hostname.
+pub fn normalize_network_target(
+    raw_target: &str,
+    force_ssh: bool,
+) -> (String, bool, Option<String>) {
+    let trimmed = raw_target.trim().trim_end_matches('/');
+    let (stripped, has_ssh_scheme) = if let Some(rest) = trimmed.strip_prefix("ssh://") {
+        (rest, true)
+    } else if let Some(rest) = trimmed.strip_prefix("tls://") {
+        (rest, false)
+    } else {
+        (trimmed, false)
+    };
+
+    let default_port = if has_ssh_scheme || force_ssh { 22 } else { 443 };
+
+    if stripped.parse::<Ipv6Addr>().is_ok() {
+        return (format!("[{stripped}]:{default_port}"), has_ssh_scheme, None);
+    }
+
+    if stripped.starts_with('[') {
+        let normalized = if stripped.ends_with(']') {
+            format!("{stripped}:{default_port}")
+        } else {
+            stripped.to_string()
+        };
+        return (normalized, has_ssh_scheme, None);
+    }
+
+    let normalized = if stripped.contains(':') {
+        stripped.to_string()
+    } else {
+        format!("{stripped}:{default_port}")
+    };
+    let sni_host = extract_sni_hostname(&normalized);
+    (normalized, has_ssh_scheme, sni_host)
+}
+
 pub fn extract_sni_hostname(normalized_target: &str) -> Option<String> {
     if normalized_target.starts_with('[') {
         return None;
@@ -661,4 +691,53 @@ pub fn extract_sni_hostname(normalized_target: &str) -> Option<String> {
         return None;
     }
     Some(host.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_bare_and_bracketed_ipv6_and_ssh_targets() {
+        assert_eq!(
+            normalize_network_target("2606:4700:4700::1111", false),
+            ("[2606:4700:4700::1111]:443".to_string(), false, None)
+        );
+        assert_eq!(
+            normalize_network_target("2606:4700:4700::1111", true),
+            ("[2606:4700:4700::1111]:22".to_string(), false, None)
+        );
+        assert_eq!(
+            normalize_network_target("ssh://3fff:0abc::2", false),
+            ("[3fff:0abc::2]:22".to_string(), true, None)
+        );
+        assert_eq!(
+            normalize_network_target("[2606:4700:4700::1111]", false),
+            ("[2606:4700:4700::1111]:443".to_string(), false, None)
+        );
+        assert_eq!(
+            normalize_network_target("ssh://[2606:4700:90::1]", false),
+            ("[2606:4700:90::1]:22".to_string(), true, None)
+        );
+        assert_eq!(
+            normalize_network_target("[2606:4700:4700::1111]:8443", false),
+            ("[2606:4700:4700::1111]:8443".to_string(), false, None)
+        );
+        assert_eq!(
+            normalize_network_target("git.example.com", true),
+            (
+                "git.example.com:22".to_string(),
+                false,
+                Some("git.example.com".to_string())
+            )
+        );
+        assert_eq!(
+            normalize_network_target("tls://ipv6.google.com", false),
+            (
+                "ipv6.google.com:443".to_string(),
+                false,
+                Some("ipv6.google.com".to_string())
+            )
+        );
+    }
 }
