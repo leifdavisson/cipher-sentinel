@@ -231,10 +231,21 @@ impl RulesEngine {
         };
 
         for probe in probes {
-            // 1. Deprecated protocol version (< TLS 1.2) OR broken cipher (NULL/EXPORT/RC4/3DES)
-            if probe.negotiated_version_code < 0x0303
-                || probe.cipher.posture == CipherPosture::BrokenCritical
-            {
+            // 1a. Deprecated protocol version (< TLS 1.2) — deduplicated per negotiated version across probes
+            if probe.negotiated_version_code < 0x0303 {
+                push_proto(
+                    "LEGACY-PROTOCOL-OR-BROKEN-CIPHER",
+                    probe.negotiated_version.clone(),
+                    "protocol",
+                    None,
+                    0,
+                    0,
+                    &format!("{} ({})", probe.probe_label, probe.cipher.iana_name),
+                );
+            }
+
+            // 1b. Broken cipher suite (NULL/EXPORT/RC4/3DES) — evaluated independently even on < TLS 1.2
+            if probe.cipher.posture == CipherPosture::BrokenCritical {
                 push_proto(
                     "LEGACY-PROTOCOL-OR-BROKEN-CIPHER",
                     format!("{} / {}", probe.negotiated_version, probe.cipher.iana_name),
@@ -754,7 +765,8 @@ mod tests {
             tls13_cert_stub_note: None,
         };
         let p2_dup = TlsProbeSummary {
-            probe_label: "Broken SSL 3.0 (POODLE) Protocol Acceptance".to_string(),
+            probe_label: "Primary TLS 1.3 (X25519MLKEM768) + TLS 1.2 Probe".to_string(),
+            cipher: lookup_cipher(0xC013), // Different cipher on TLS 1.0 must still deduplicate TLS 1.0 protocol finding!
             ..p1.clone()
         };
 

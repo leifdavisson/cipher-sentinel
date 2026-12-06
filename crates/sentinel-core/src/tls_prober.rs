@@ -70,8 +70,8 @@ const DEFAULT_DUAL_CIPHERS: &[u16] = &[
     // TLS 1.3
     0x1301, 0x1302, 0x1303, // TLS 1.2 ECDHE AEAD
     0xC02B, 0xC02C, 0xC02F, 0xC030, 0xCCA8, 0xCCA9,
-    // TLS 1.2 CBC & Static-RSA fallback so legacy RSA-1024 appliances still complete ServerHello+Cert
-    0xC013, 0xC014, 0x009C, 0x009D, 0x002F, 0x0035, 0x000A,
+    // TLS 1.2 CBC, Ephemeral FFDHE & Static-RSA fallback so legacy DHE-only or RSA-1024 appliances complete ServerHello+Cert
+    0xC013, 0xC014, 0x009E, 0x009F, 0x0033, 0x0039, 0x009C, 0x009D, 0x002F, 0x0035, 0x000A,
 ];
 
 const DEFAULT_SIG_ALGS: &[u16] = &[
