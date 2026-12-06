@@ -882,6 +882,7 @@ dependencies = [
  "hkdf",
  "ml-kem",
  "rand",
+ "sentinel-testgen",
  "sentinel-verified",
  "serde",
  "sha2",
@@ -908,7 +909,9 @@ dependencies = [
 name = "sentinel-rules"
 version = "0.1.0-alpha.2-rc.2"
 dependencies = [
+ "chrono",
  "sentinel-core",
+ "sentinel-testgen",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

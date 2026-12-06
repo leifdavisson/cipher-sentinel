@@ -116,6 +116,50 @@
           "citation": "Enable mlkem768x25519-sha256 KEX and migrate RSA SSH keys to ssh-ed25519"
         }
       ]
+    },
+    {
+      "finding_id": "SSH-DEPRECATED-DSA-OR-SHA1-KEX",
+      "frameworks": [
+        {
+          "framework": "NIST SP 800-131A Rev. 3 / RFC 9142",
+          "status": "DISALLOWED",
+          "deadline": "2020-01-01",
+          "citation": "RFC 9142 & OpenSSH 9.8+ (ssh-dss and diffie-hellman-group*-sha1 MUST NOT be used)"
+        }
+      ]
+    },
+    {
+      "finding_id": "CERT-WEAK-SHA1-SIGNATURE",
+      "frameworks": [
+        {
+          "framework": "NIST SP 800-131A Rev. 3 / CA/B Forum BR",
+          "status": "DISALLOWED",
+          "deadline": "2016-01-01",
+          "citation": "SHA-1 digital signatures disallowed on X.509 subscriber and intermediate CA certificates"
+        }
+      ]
+    },
+    {
+      "finding_id": "CERT-EXPIRED",
+      "frameworks": [
+        {
+          "framework": "RFC 5280 §4.1.2.5 / PCI DSS 4.0",
+          "status": "NON-COMPLIANT",
+          "deadline": "IMMEDIATE",
+          "citation": "RFC 5280 §6.1.3 (Certificates outside validity period MUST be rejected)"
+        }
+      ]
+    },
+    {
+      "finding_id": "TLS-WEAK-FFDHE-PARAMS",
+      "frameworks": [
+        {
+          "framework": "NIST SP 800-52 Rev. 2 / RFC 7919",
+          "status": "DISALLOWED",
+          "deadline": "2015-12-31",
+          "citation": "SP 800-52r2 §3.3.2 (Finite-field DH primes < 2048 bits disallowed; Logjam CVE-2015-4000)"
+        }
+      ]
     }
   ]
 }
