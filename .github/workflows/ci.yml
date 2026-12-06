@@ -47,6 +47,11 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y python3-jsonschema
       - run: cargo test --workspace
+      - name: Run release-mode parser chaos fuzzer smoke check (Ubuntu)
+        if: runner.os == 'Linux'
+        env:
+          SENTINEL_FUZZ_ITERS: "100000"
+        run: cargo test --release -p sentinel-core --test parser_chaos_fuzzer
       - name: Live public IPv6 smoke check (when runner has IPv6 default route)
         if: runner.os == 'Linux'
         run: |
@@ -77,6 +82,35 @@ jobs:
             echo "$bad_files"
             exit 1
           fi
+
+  spdx-and-cla-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enforce SPDX-License-Identifier AGPL-3.0-only on code, scripts, and workflows
+        run: |
+          missing=$(git ls-files '*.rs' '*.sh' '*.py' '*.yml' '*.yaml' | while read -r f; do
+            if ! head -n 5 "$f" | grep -q 'SPDX-License-Identifier: AGPL-3.0-only'; then
+              echo "$f"
+            fi
+          done)
+          if [ -n "$missing" ]; then
+            echo "FAIL: Missing 'SPDX-License-Identifier: AGPL-3.0-only' header in:"
+            echo "$missing"
+            exit 1
+          fi
+          echo "OK: All tracked source, script, and workflow files carry SPDX-License-Identifier: AGPL-3.0-only."
+      - name: Require AGPL-3.0-only / CLA.md checklist confirmation on Pull Requests
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          if ! printf '%s\n' "$PR_BODY" | grep -Eiq '\[\s*x\s*\].*(AGPL-3\.0-only|CLA\.md)'; then
+            echo "FAIL: Pull Request checklist does not confirm AGPL-3.0-only / CLA.md."
+            echo "Please check the AGPL-3.0-only & CLA.md box in the PR description (see CLA.md and CLAUDE.md)."
+            exit 1
+          fi
+          echo "OK: Pull Request confirms AGPL-3.0-only / CLA.md attestation."
 
   dependency-diff-review:
     if: github.event_name == 'pull_request'

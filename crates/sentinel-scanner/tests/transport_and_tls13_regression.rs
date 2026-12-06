@@ -970,3 +970,80 @@ fn tls13_hello_retry_request_p256_completes_on_single_connection_and_decrypts_ce
     );
     assert_eq!(p.certificates.len(), 1);
 }
+
+#[test]
+fn real_tcp_listener_counts_accepted_connections_strictly_within_mode_budgets() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let Some(ip) = detect_local_private_ip() else {
+        return;
+    };
+
+    for (mode, max_expected) in [
+        (ScanMode::Fast, 1usize),
+        (ScanMode::Audit, 3usize),
+        (ScanMode::Extensive, 12usize),
+    ] {
+        let listener = TcpListener::bind(SocketAddr::new(ip, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_srv = Arc::clone(&accepted);
+        let cert_der = build_synthetic_x509_der_rsa2048();
+
+        thread::spawn(move || {
+            let _ = listener.set_nonblocking(false);
+            for stream_res in listener.incoming() {
+                let Ok(mut stream) = stream_res else {
+                    break;
+                };
+                accepted_srv.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let rec = build_tls12_record_with_cipher(0xC02F, &cert_der);
+                let _ = stream.write_all(&rec);
+                let _ = stream.flush();
+            }
+        });
+
+        let rules = RulesEngine::load_embedded().unwrap();
+        let mut limiter = RateLimiter::new(100);
+        let mut findings = Vec::new();
+        let raw_target = addr.to_string();
+        let addrs = [addr];
+
+        let outcome = scan_resolved_target_candidates(
+            &TargetScanRequest {
+                raw_target: &raw_target,
+                sni_host: Some("budget-count.internal"),
+                candidate_addrs: &addrs,
+                mode,
+                ip_policy: IpPolicy::AllowEnterprisePrivate,
+                force_ssh: false,
+                timeout: Duration::from_secs(2),
+                max_handshake_bytes: MAX_HANDSHAKE_BYTES,
+            },
+            &mut ScanRuntime {
+                limiter: &mut limiter,
+                epoch: Instant::now(),
+                rules: &rules,
+                findings: &mut findings,
+            },
+        );
+
+        let actual_tcp_conns = accepted.load(Ordering::SeqCst);
+        assert!(
+            actual_tcp_conns >= 1,
+            "{mode:?} must have opened at least 1 real TCP connection"
+        );
+        assert!(
+            actual_tcp_conns <= max_expected,
+            "{mode:?} opened {actual_tcp_conns} real TCP connections, exceeding cap {max_expected}"
+        );
+        assert_eq!(
+            actual_tcp_conns, outcome.connections_used as usize,
+            "{mode:?} reported connections_used={} but listener accepted {actual_tcp_conns}",
+            outcome.connections_used
+        );
+    }
+}
