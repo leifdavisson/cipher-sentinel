@@ -69,7 +69,7 @@ sentinel scan -t example.com:443 -m audit --fail-on high -f json -o gated.json
 | `sentinel-testgen` | `crates/sentinel-testgen` | Internal (`publish = false`) zero-real-key synthetic ASN.1 DER, X.509, PKCS#1, and [OpenSSH](https://www.openssh.com/) fixture builders shared across unit tests, examples, and benchmarks. |
 
 ### 2. Non-Negotiable Architectural & Security Guardrails
-1. **Zero `unsafe` Code:** `[workspace.lints.rust] unsafe_code = "forbid"` is set workspace-wide (`rust-version = "1.85"`). Do not weaken it or add C/[OpenSSL](https://www.openssl.org/) FFI crates.
+1. **Zero `unsafe` Code:** `[workspace.lints.rust] unsafe_code = "forbid"` is set workspace-wide (`rust-version = "1.89"`). Do not weaken it or add C/[OpenSSL](https://www.openssl.org/) FFI crates.
 2. **Capability-Gated Network I/O (`clippy.toml` & `deny.toml`):**
    - `std::net::{TcpStream, TcpListener, UdpSocket}` and `std::process::Command` are compiler-banned in all library/binary production targets outside `crates/sentinel-scanner/src/net_shell.rs`.
    - Every public socket function in `net_shell.rs` must consume `(SafeSocketAddr, ConnectionPermit, ProbeSlot)` by value.

@@ -48,7 +48,7 @@ Built with **[Rust](https://www.rust-lang.org/)**, **[RustCrypto](https://github
 ## Quick Start
 
 ### 1. Precompiled Standalone Binaries & Source Build
-Download a standalone archive for Linux, Windows, or macOS from [GitHub Releases](https://github.com/leifdavisson/cipher-sentinel/releases), or build from source (`Rust 1.85+`):
+Download a standalone archive for Linux, Windows, or macOS from [GitHub Releases](https://github.com/leifdavisson/cipher-sentinel/releases), or build from source (`Rust 1.89+`):
 ```bash
 git clone https://github.com/leifdavisson/cipher-sentinel.git
 cd cipher-sentinel
