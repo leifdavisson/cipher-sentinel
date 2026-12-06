@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Several targets pointing at one server no longer multiply the load on it:** The connection budget was per target entry, so listing the same server several times (`host`, `HOST:443`, `tls://host:443`) or under several names or ports gave it several full budgets, opened in parallel under `-j`. Now:
+  - exact duplicate targets (same scheme, host, port and SNI after normalisation, with port 22 treated as SSH) are merged and scanned once, with a `[sentinel]` note on stderr (`engine::merge_duplicate_targets`);
+  - at most one connection per IP address is open at any time across all workers (in addition to the existing 40 ms per-IP spacing);
+  - new optional `--max-connections-per-ip <N>` (also `max_connections_per_ip` in the TOML config) caps connections to one IP across the whole scan; a target stopped by it reports `per-IP connection budget exhausted`. Default: no job-wide cap.
+
 ## [0.1.0-beta.1] - 2026-12-05
 
 ### Added

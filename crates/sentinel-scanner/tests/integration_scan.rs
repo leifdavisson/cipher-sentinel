@@ -100,6 +100,7 @@ fn detects_local_pkcs1_combined_pem_and_symlinks_and_blocks_ssrf_imds() {
         allow_private: true,
         probe_ssh: false,
         quiet: true,
+        max_connections_per_ip: None,
     };
 
     let report = execute_scan(&cfg).unwrap();
