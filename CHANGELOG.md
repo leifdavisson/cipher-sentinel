@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+- **Upgraded dependencies with open RustSec advisories:** `p256` 0.13 → 0.14 removes `crypto-bigint` 0.5.5 ([RUSTSEC-2026-0387](https://rustsec.org/advisories/RUSTSEC-2026-0387), timing variability in operations meant to be constant-time; now 0.7.11), and `x25519-dalek` 2.0 → 3.0 removes `curve25519-dalek` 4.1.3 ([RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620), scalar multiplication bug in the AVX-512 backend; now 5.1.0). Both are used only for the scanner's ephemeral TLS 1.3 key shares. The new versions use `rand_core` 0.10, so the X25519 and P-256 ephemeral secrets now come straight from the OS RNG (`StaticSecret::random()`, `Generate::generate()`); ML-KEM key generation is unchanged. `cargo audit` is clean apart from the `chrono` unmaintained notice.
+- **CI checks RustSec advisories:** new `security-advisories` job runs `cargo deny check advisories`. `deny.toml` ignores only `RUSTSEC-2026-0543` (`chrono` unmaintained, no fixed release, used only for report timestamps), with the reason recorded. `supply-chain/` exemptions and imports were regenerated for the new crate versions.
+
 ### Fixed
 - **Failed, blocked or unreachable scans no longer read as clean:** When a network target could not be scanned (blocked by IP policy, refused, timed out), the terminal report printed `No cryptographic policy findings detected.` and the CLI exited `0`. The terminal and HTML reports now say how many targets could not be scanned and that the result is not clean, and a report-only scan (no `--fail-on`) exits `3` when no requested target could be scanned and no local asset was found. A partial failure in report-only mode still exits `0` but the report notes the missing targets; with `--fail-on`, exit codes are unchanged. New helpers: `TargetScanOutcome::was_not_scanned`, `ScanReport::unscanned_target_count`, `ScanReport::nothing_was_scanned`.
 
