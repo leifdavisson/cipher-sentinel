@@ -21,9 +21,7 @@ use std::time::{Duration, Instant};
 
 use sentinel_core::tls_prober::PreparedTlsProbe;
 use sentinel_verified::permits::{ConnectionPermit, ProbeSlot, SafeSocketAddr};
-use sentinel_verified::tls_wire::{
-    TlsRecord, TlsRecordDeframer, WireError, MAX_HANDSHAKE_BYTES,
-};
+use sentinel_verified::tls_wire::{TlsRecord, TlsRecordDeframer, WireError, MAX_HANDSHAKE_BYTES};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NetShellError {
@@ -88,8 +86,8 @@ pub fn exchange_tls_probe_bounded(
     max_bytes: usize,
 ) -> Result<TlsExchangeOutcome, NetShellError> {
     let deadline = Instant::now() + timeout;
-    let mut stream =
-        TcpStream::connect_timeout(&addr.as_socket_addr(), timeout).map_err(classify_connect_error)?;
+    let mut stream = TcpStream::connect_timeout(&addr.as_socket_addr(), timeout)
+        .map_err(classify_connect_error)?;
     stream.set_nodelay(true).ok();
     stream
         .set_write_timeout(Some(timeout))
@@ -211,8 +209,8 @@ pub fn exchange_ssh_kexinit(
     timeout: Duration,
 ) -> Result<Vec<u8>, NetShellError> {
     let deadline = Instant::now() + timeout;
-    let mut stream =
-        TcpStream::connect_timeout(&addr.as_socket_addr(), timeout).map_err(classify_connect_error)?;
+    let mut stream = TcpStream::connect_timeout(&addr.as_socket_addr(), timeout)
+        .map_err(classify_connect_error)?;
     stream.set_nodelay(true).ok();
     stream
         .set_write_timeout(Some(timeout))

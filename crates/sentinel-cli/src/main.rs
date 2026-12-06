@@ -279,7 +279,9 @@ fn main() -> ExitCode {
                 }
             }
             if target.is_empty() && local.is_empty() {
-                eprintln!("Error: provide at least one `--target <host:port>` or `--local <path>`.");
+                eprintln!(
+                    "Error: provide at least one `--target <host:port>` or `--local <path>`."
+                );
                 return ExitCode::from(EXIT_USAGE_ERROR);
             }
             for lp in &local {
@@ -294,7 +296,9 @@ fn main() -> ExitCode {
             }
 
             let resolved_mode = mode.or(file_cfg.mode).unwrap_or(CliScanMode::Fast);
-            let resolved_fmt = format.or(file_cfg.format).unwrap_or(CliOutputFormat::Terminal);
+            let resolved_fmt = format
+                .or(file_cfg.format)
+                .unwrap_or(CliOutputFormat::Terminal);
             let resolved_fail_on = fail_on.or(file_cfg.fail_on);
 
             let job = ScanJobConfig {

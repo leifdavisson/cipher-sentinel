@@ -433,9 +433,8 @@ pub fn parse_certificate_message_der_list(
     if body.len() < pos + 3 {
         return Err(WireError::Truncated);
     }
-    let list_len = ((body[pos] as usize) << 16)
-        | ((body[pos + 1] as usize) << 8)
-        | (body[pos + 2] as usize);
+    let list_len =
+        ((body[pos] as usize) << 16) | ((body[pos + 1] as usize) << 8) | (body[pos + 2] as usize);
     pos += 3;
     if body.len() < pos + list_len {
         return Err(WireError::Truncated);

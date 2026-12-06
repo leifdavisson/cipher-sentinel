@@ -204,13 +204,9 @@ fn classify_public_key_primitive(alg: &str) -> (&'static str, u8) {
         "ML-DSA-44" => ("signature", 2),
         "ML-DSA-65" => ("signature", 3),
         "ML-DSA-87" => ("signature", 5),
-        "Ed25519"
-        | "Ed448"
-        | "ECDSA"
-        | "ECDSA-P256"
-        | "ECDSA-P384"
-        | "ECDSA-P521"
-        | "DSA" => ("signature", 0),
+        "Ed25519" | "Ed448" | "ECDSA" | "ECDSA-P256" | "ECDSA-P384" | "ECDSA-P521" | "DSA" => {
+            ("signature", 0)
+        }
         _ if alg.starts_with("ML-KEM") => ("kem", 3),
         _ => ("other", 0),
     }
@@ -272,7 +268,9 @@ fn emit_kex_with_constituents(
             components,
             idx,
             c_name.to_string(),
-            Some(format!("Constituent {c_prim} of hybrid combiner {name} ({context_desc})")),
+            Some(format!(
+                "Constituent {c_prim} of hybrid combiner {name} ({context_desc})"
+            )),
             c_prim,
             Some(c_param.to_string()),
             c_qlevel,
@@ -308,7 +306,10 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
                     &mut components,
                     &mut idx,
                     cert.algorithm.clone(),
-                    Some(format!("Certificate subject public-key algorithm on {}", target.target)),
+                    Some(format!(
+                        "Certificate subject public-key algorithm on {}",
+                        target.target
+                    )),
                     pk_prim,
                     param,
                     pk_qlevel,
@@ -340,7 +341,10 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
                         &mut components,
                         &mut idx,
                         sig_name.clone(),
-                        Some(format!("Certificate signature algorithm on {}", target.target)),
+                        Some(format!(
+                            "Certificate signature algorithm on {}",
+                            target.target
+                        )),
                         "signature",
                         None,
                         0,
@@ -356,7 +360,10 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
                 components.push(CbomComponent {
                     r#type: "cryptographic-asset",
                     bom_ref: cert_ref.clone(),
-                    name: format!("{}-{bits_label} Certificate ({})", cert.algorithm, target.target),
+                    name: format!(
+                        "{}-{bits_label} Certificate ({})",
+                        cert.algorithm, target.target
+                    ),
                     description: None,
                     crypto_properties: CryptoProperties {
                         asset_type: "certificate".to_string(),
@@ -424,7 +431,10 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
                     &mut components,
                     &mut idx,
                     hk_alg.clone(),
-                    Some(format!("Offered SSH server host-key algorithm on {}", target.target)),
+                    Some(format!(
+                        "Offered SSH server host-key algorithm on {}",
+                        target.target
+                    )),
                     "signature",
                     Some(hk_alg.clone()),
                     0,
@@ -514,9 +524,7 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
         serial_number: format!("urn:uuid:{}", Uuid::new_v4()),
         version: 1,
         metadata: BomMetadata {
-            timestamp: report
-                .scanned_at
-                .to_rfc3339_opts(SecondsFormat::Secs, true),
+            timestamp: report.scanned_at.to_rfc3339_opts(SecondsFormat::Secs, true),
             tools: BomTools {
                 components: vec![ToolComponent {
                     r#type: "application",

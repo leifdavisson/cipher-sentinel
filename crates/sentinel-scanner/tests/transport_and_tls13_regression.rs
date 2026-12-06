@@ -23,7 +23,9 @@ use sentinel_scanner::engine::{
 use sentinel_verified::ip_filter::IpPolicy;
 use sentinel_verified::permits::ScanMode;
 use sentinel_verified::rate_limiter::RateLimiter;
-use sentinel_verified::tls_wire::{parse_server_hello_body, split_handshake_messages, MAX_HANDSHAKE_BYTES};
+use sentinel_verified::tls_wire::{
+    parse_server_hello_body, split_handshake_messages, MAX_HANDSHAKE_BYTES,
+};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519Secret};
 
@@ -58,7 +60,10 @@ fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
 fn build_synthetic_x509_der_rsa2048() -> Vec<u8> {
     let version = der_tlv(0xA0, &der_tlv(0x02, &[0x02]));
     let serial = der_tlv(0x02, &[0x01]);
-    let sig_alg_oid = der_tlv(0x06, &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B]);
+    let sig_alg_oid = der_tlv(
+        0x06,
+        &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B],
+    );
     let null_tlv = der_tlv(0x05, &[]);
     let mut sig_alg_inner = sig_alg_oid;
     sig_alg_inner.extend_from_slice(&null_tlv);
@@ -77,7 +82,10 @@ fn build_synthetic_x509_der_rsa2048() -> Vec<u8> {
     val_inner.extend_from_slice(&not_after);
     let validity = der_tlv(0x30, &val_inner);
 
-    let rsa_oid = der_tlv(0x06, &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01]);
+    let rsa_oid = der_tlv(
+        0x06,
+        &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01],
+    );
     let mut rsa_alg_inner = rsa_oid;
     rsa_alg_inner.extend_from_slice(&null_tlv);
     let rsa_alg = der_tlv(0x30, &rsa_alg_inner);
@@ -283,7 +291,10 @@ fn protocol_rejection_does_not_short_circuit_remaining_probes() {
     );
 
     assert_eq!(outcome.connections_used, 2);
-    assert_eq!(outcome.answered_addr.as_deref(), Some(addr.to_string().as_str()));
+    assert_eq!(
+        outcome.answered_addr.as_deref(),
+        Some(addr.to_string().as_str())
+    );
     assert_eq!(outcome.tls_probes.len(), 1);
     assert_eq!(
         outcome.tls_probes[0].cipher.iana_name,
@@ -355,7 +366,12 @@ fn ipv6_failure_falls_back_to_ipv4_preserving_sni_and_recording_answered_addr() 
     );
 }
 
-fn hkdf_expand_label_sha256(hkdf: &Hkdf<Sha256>, label: &[u8], ctx: &[u8], out_len: usize) -> Vec<u8> {
+fn hkdf_expand_label_sha256(
+    hkdf: &Hkdf<Sha256>,
+    label: &[u8],
+    ctx: &[u8],
+    out_len: usize,
+) -> Vec<u8> {
     let full_len = 6 + label.len();
     let mut info = Vec::with_capacity(4 + full_len + ctx.len());
     info.extend_from_slice(&(out_len as u16).to_be_bytes());
@@ -372,9 +388,7 @@ fn hkdf_expand_label_sha256(hkdf: &Hkdf<Sha256>, label: &[u8], ctx: &[u8], out_l
 /// Spawns a real TLS 1.3 `X25519MLKEM768` (`0x11EC`) hybrid server that splits `EncryptedExtensions`
 /// and `Certificate` across **5 separate `0x17` encrypted TLS records** and records any extra bytes
 /// sent by the client after `ClientHello` (to verify zero plaintext `close_notify` injection!).
-fn spawn_tls13_hybrid_five_record_server(
-    bind_ip: IpAddr,
-) -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
+fn spawn_tls13_hybrid_five_record_server(bind_ip: IpAddr) -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
     spawn_tls13_hybrid_five_record_server_with_delay(bind_ip, 5)
 }
 
@@ -413,9 +427,7 @@ fn spawn_tls13_hybrid_five_record_server_with_delay(
         let ek_slice = &client_hybrid_share[..1184];
         let cli_x25519_bytes: [u8; 32] = client_hybrid_share[1184..1216].try_into().unwrap();
 
-        let ek_arr = EncapsulationKey::<MlKem768Params>::from_bytes(
-            ek_slice.try_into().unwrap(),
-        );
+        let ek_arr = EncapsulationKey::<MlKem768Params>::from_bytes(ek_slice.try_into().unwrap());
         let mut rng = OsRng;
         let (ct, mlkem_ss) = ek_arr.encapsulate(&mut rng).unwrap();
 
@@ -516,7 +528,10 @@ fn spawn_tls13_hybrid_five_record_server_with_delay(
         // Split `hs_plain` across 5 separate AEAD TLS 1.3 records (>= 4 records!)
         let chunk_size = (hs_plain.len() / 5).max(1);
         let slices: Vec<&[u8]> = hs_plain.chunks(chunk_size).collect();
-        assert!(slices.len() >= 5, "expected at least 5 encrypted TLS 1.3 records");
+        assert!(
+            slices.len() >= 5,
+            "expected at least 5 encrypted TLS 1.3 records"
+        );
 
         let _ = stream.write_all(&sh_rec);
         let cipher = Aes128Gcm::new_from_slice(&key).unwrap();
@@ -677,8 +692,14 @@ fn tls13_certificate_hitting_byte_limit_reports_incomplete_not_empty() {
         p.cert_status
     );
     let note = p.tls13_cert_stub_note.as_deref().unwrap_or_default();
-    assert!(note.contains("INCOMPLETE"), "missing INCOMPLETE marker in: {note}");
-    assert!(note.contains("byte limit"), "missing byte limit context in: {note}");
+    assert!(
+        note.contains("INCOMPLETE"),
+        "missing INCOMPLETE marker in: {note}"
+    );
+    assert!(
+        note.contains("byte limit"),
+        "missing byte limit context in: {note}"
+    );
 }
 
 #[test]
@@ -717,6 +738,12 @@ fn tls13_certificate_hitting_read_deadline_reports_incomplete_not_empty() {
         p.cert_status
     );
     let note = p.tls13_cert_stub_note.as_deref().unwrap_or_default();
-    assert!(note.contains("INCOMPLETE"), "missing INCOMPLETE marker in: {note}");
-    assert!(note.contains("deadline"), "missing read deadline context in: {note}");
+    assert!(
+        note.contains("INCOMPLETE"),
+        "missing INCOMPLETE marker in: {note}"
+    );
+    assert!(
+        note.contains("deadline"),
+        "missing read deadline context in: {note}"
+    );
 }

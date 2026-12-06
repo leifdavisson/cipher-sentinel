@@ -63,9 +63,10 @@ pub fn parse_ssh_probe_response(raw: &[u8]) -> Result<SshProbeSummary, SshProber
         .kex_algorithms
         .iter()
         .any(|a| a == "mlkem768x25519-sha256");
-    let supports_sntrup761x25519 = kex.kex_algorithms.iter().any(|a| {
-        a == "sntrup761x25519-sha512" || a == "sntrup761x25519-sha512@openssh.com"
-    });
+    let supports_sntrup761x25519 = kex
+        .kex_algorithms
+        .iter()
+        .any(|a| a == "sntrup761x25519-sha512" || a == "sntrup761x25519-sha512@openssh.com");
     let supports_ed25519_hostkey = kex
         .server_host_key_algorithms
         .iter()

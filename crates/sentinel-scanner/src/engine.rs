@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use sentinel_core::cipher_catalog::EXTENSIVE_PROBE_CATALOG;
-use sentinel_core::ssh_prober::{build_ssh_probe_payload, parse_ssh_probe_response, SshProbeSummary};
+use sentinel_core::ssh_prober::{
+    build_ssh_probe_payload, parse_ssh_probe_response, SshProbeSummary,
+};
 use sentinel_core::tls_prober::{PreparedTlsProbe, TlsProbeSummary};
 use sentinel_rules::{Finding, RulesEngine};
 use sentinel_verified::ip_filter::IpPolicy;
@@ -424,7 +426,8 @@ pub fn scan_resolved_target_candidates(
     if mode == ScanMode::Audit {
         let static_rsa_group = &EXTENSIVE_PROBE_CATALOG[0];
         if let Some(slot) = budget.take_slot() {
-            if let Ok(prepared) = PreparedTlsProbe::new_cipher_group_probe(static_rsa_group, sni_host)
+            if let Ok(prepared) =
+                PreparedTlsProbe::new_cipher_group_probe(static_rsa_group, sni_host)
             {
                 let permit = wait_for_permit(limiter, epoch);
                 match exchange_tls_probe_bounded(

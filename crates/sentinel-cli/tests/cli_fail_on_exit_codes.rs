@@ -33,7 +33,8 @@ fn make_synthetic_ssh_rsa_pub(bits: usize, comment: &str) -> String {
 
 #[test]
 fn report_only_default_returns_zero_even_with_critical_findings() {
-    let tmp_dir = std::env::temp_dir().join(format!("sentinel_exit_default_{}", std::process::id()));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("sentinel_exit_default_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).unwrap();
     fs::write(
@@ -43,7 +44,13 @@ fn report_only_default_returns_zero_even_with_critical_findings() {
     .unwrap();
 
     let status = Command::new(sentinel_bin())
-        .args(["scan", "--local", tmp_dir.to_str().unwrap(), "--format", "json"])
+        .args([
+            "scan",
+            "--local",
+            tmp_dir.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
         .output()
         .unwrap();
     let _ = fs::remove_dir_all(&tmp_dir);
@@ -62,7 +69,11 @@ fn fail_on_writes_valid_json_cbom_and_sarif_before_returning_exit_code_1() {
     )
     .unwrap();
 
-    for (fmt, check_key) in [("json", "findings"), ("cbom", "bomFormat"), ("sarif", "runs")] {
+    for (fmt, check_key) in [
+        ("json", "findings"),
+        ("cbom", "bomFormat"),
+        ("sarif", "runs"),
+    ] {
         let out_path = tmp_dir.join(format!("report_{fmt}.txt"));
         let status = Command::new(sentinel_bin())
             .args([
@@ -87,7 +98,10 @@ fn fail_on_writes_valid_json_cbom_and_sarif_before_returning_exit_code_1() {
         let raw = fs::read_to_string(&out_path)
             .expect("output file must be written before exit code 1 is returned");
         let parsed: Value = serde_json::from_str(&raw).expect("output must be valid JSON");
-        assert!(parsed.get(check_key).is_some(), "missing {check_key} in {fmt} output");
+        assert!(
+            parsed.get(check_key).is_some(),
+            "missing {check_key} in {fmt} output"
+        );
     }
 
     // Verify threshold above finding severity (`--fail-on critical` on `LOW` RSA-2048) returns 0

@@ -30,9 +30,7 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
             let _ = writeln!(
                 out,
                 "* Target: {} ({addr_note}) | Connections Used: {}/{}",
-                t.target,
-                t.connections_used,
-                t.max_connection_budget
+                t.target, t.connections_used, t.max_connection_budget
             );
             if let Some(err) = &t.skipped_or_error {
                 let _ = writeln!(out, "  Status: {err}");
@@ -107,7 +105,11 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
         let _ = writeln!(out);
     }
 
-    let _ = writeln!(out, "--- Findings & Remediation Breadcrumbs ({}) ---", report.findings.len());
+    let _ = writeln!(
+        out,
+        "--- Findings & Remediation Breadcrumbs ({}) ---",
+        report.findings.len()
+    );
     if report.findings.is_empty() {
         let _ = writeln!(out, "No cryptographic policy findings detected.");
     } else {
@@ -130,11 +132,7 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
                 );
             }
             for step in &f.breadcrumbs {
-                let _ = writeln!(
-                    out,
-                    "   Step {} [{}]: {}",
-                    step.order, step.os, step.action
-                );
+                let _ = writeln!(out, "   Step {} [{}]: {}", step.order, step.os, step.action);
                 let _ = writeln!(out, "     $ {}", step.command);
             }
             let _ = writeln!(out);

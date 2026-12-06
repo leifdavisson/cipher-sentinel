@@ -194,10 +194,7 @@ impl RulesEngine {
         }
 
         if probe.probe_label.starts_with("Primary") && !probe.is_pqc_hybrid_kex {
-            let group_desc = probe
-                .negotiated_group
-                .as_deref()
-                .unwrap_or("non-PQC-KEX");
+            let group_desc = probe.negotiated_group.as_deref().unwrap_or("non-PQC-KEX");
             findings.push(self.build_finding(
                 "MISSING-PQC-HYBRID-KEX-TLS",
                 target,
@@ -414,7 +411,8 @@ mod tests {
     }
 
     #[test]
-    fn separates_known_hosts_from_certbot_and_deduplicates_probe_certs_while_keeping_distinct_chain() {
+    fn separates_known_hosts_from_certbot_and_deduplicates_probe_certs_while_keeping_distinct_chain(
+    ) {
         let engine = RulesEngine::load_embedded().unwrap();
 
         // 1. known_hosts RSA-3072 must NEVER get a Certbot command

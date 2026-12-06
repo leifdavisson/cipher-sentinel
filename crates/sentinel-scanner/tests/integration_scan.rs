@@ -94,8 +94,16 @@ fn detects_local_pkcs1_and_ssh_keys_honestly_and_blocks_ssrf_imds() {
     .unwrap();
 
     // 3. PKCS#1 1024-bit PEM, PKCS#1 2048-bit PEM, encrypted PEM, and malformed PEM
-    fs::write(tmp_dir.join("id_rsa_1024.key"), make_synthetic_pkcs1_pem(1024)).unwrap();
-    fs::write(tmp_dir.join("id_rsa_2048.key"), make_synthetic_pkcs1_pem(2048)).unwrap();
+    fs::write(
+        tmp_dir.join("id_rsa_1024.key"),
+        make_synthetic_pkcs1_pem(1024),
+    )
+    .unwrap();
+    fs::write(
+        tmp_dir.join("id_rsa_2048.key"),
+        make_synthetic_pkcs1_pem(2048),
+    )
+    .unwrap();
     fs::write(
         tmp_dir.join("id_rsa_encrypted.key"),
         "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nAAAA\n-----END RSA PRIVATE KEY-----\n",

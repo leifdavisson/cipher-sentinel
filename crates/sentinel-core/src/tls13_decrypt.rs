@@ -136,7 +136,12 @@ pub fn try_decrypt_tls13_certificates(
     encrypted_records: &[TlsRecord],
 ) -> Tls13CertOutcome {
     let key_material = match cipher_suite {
-        0x1301 | 0x1303 => derive_sha256_hs_keys(cipher_suite, shared_secret, client_hello_hs, server_hello_hs),
+        0x1301 | 0x1303 => derive_sha256_hs_keys(
+            cipher_suite,
+            shared_secret,
+            client_hello_hs,
+            server_hello_hs,
+        ),
         0x1302 => derive_sha384_hs_keys(shared_secret, client_hello_hs, server_hello_hs),
         other => {
             // TODO(sprint-2): Add TLS_AES_128_CCM_SHA256 (0x1304) record decryption if needed for IoT devices.
@@ -199,7 +204,9 @@ pub fn try_decrypt_tls13_certificates(
                                     }
                                     Err(e) => {
                                         return Tls13CertOutcome::StubPending {
-                                            reason: format!("TLS 1.3 Certificate message framing error: {e:?}"),
+                                            reason: format!(
+                                                "TLS 1.3 Certificate message framing error: {e:?}"
+                                            ),
                                         };
                                     }
                                 }
@@ -208,7 +215,8 @@ pub fn try_decrypt_tls13_certificates(
                     }
                 } else if inner_type == 0x15 {
                     return Tls13CertOutcome::StubPending {
-                        reason: "Server sent encrypted TLS 1.3 Alert before Certificate".to_string(),
+                        reason: "Server sent encrypted TLS 1.3 Alert before Certificate"
+                            .to_string(),
                     };
                 }
             }
@@ -256,7 +264,9 @@ fn derive_sha256_hs_keys(
     };
     let key = Zeroizing::new(hkdf_expand_label_sha256(&s_hs_prk, b"key", &[], key_len)?);
     let iv_vec = hkdf_expand_label_sha256(&s_hs_prk, b"iv", &[], 12)?;
-    let iv: [u8; 12] = iv_vec.try_into().map_err(|_| "IV len mismatch".to_string())?;
+    let iv: [u8; 12] = iv_vec
+        .try_into()
+        .map_err(|_| "IV len mismatch".to_string())?;
     Ok((key, iv))
 }
 
@@ -282,7 +292,9 @@ fn derive_sha384_hs_keys(
 
     let key = Zeroizing::new(hkdf_expand_label_sha384(&s_hs_prk, b"key", &[], 32)?);
     let iv_vec = hkdf_expand_label_sha384(&s_hs_prk, b"iv", &[], 12)?;
-    let iv: [u8; 12] = iv_vec.try_into().map_err(|_| "IV len mismatch".to_string())?;
+    let iv: [u8; 12] = iv_vec
+        .try_into()
+        .map_err(|_| "IV len mismatch".to_string())?;
     Ok((key, iv))
 }
 

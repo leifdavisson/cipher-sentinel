@@ -157,7 +157,11 @@ fn spawn_synthetic_tls12_server(bind_ip: IpAddr) -> SocketAddr {
             let mut hs = Vec::new();
             hs.push(0x02); // ServerHello
             let sh_len = sh_body.len();
-            hs.extend_from_slice(&[((sh_len >> 16) & 0xFF) as u8, ((sh_len >> 8) & 0xFF) as u8, (sh_len & 0xFF) as u8]);
+            hs.extend_from_slice(&[
+                ((sh_len >> 16) & 0xFF) as u8,
+                ((sh_len >> 8) & 0xFF) as u8,
+                (sh_len & 0xFF) as u8,
+            ]);
             hs.extend_from_slice(&sh_body);
 
             // Certificate message (type 11)
@@ -165,9 +169,21 @@ fn spawn_synthetic_tls12_server(bind_ip: IpAddr) -> SocketAddr {
             let list_len = 3 + clen;
             let msg_len = 3 + list_len;
             hs.push(11);
-            hs.extend_from_slice(&[((msg_len >> 16) & 0xFF) as u8, ((msg_len >> 8) & 0xFF) as u8, (msg_len & 0xFF) as u8]);
-            hs.extend_from_slice(&[((list_len >> 16) & 0xFF) as u8, ((list_len >> 8) & 0xFF) as u8, (list_len & 0xFF) as u8]);
-            hs.extend_from_slice(&[((clen >> 16) & 0xFF) as u8, ((clen >> 8) & 0xFF) as u8, (clen & 0xFF) as u8]);
+            hs.extend_from_slice(&[
+                ((msg_len >> 16) & 0xFF) as u8,
+                ((msg_len >> 8) & 0xFF) as u8,
+                (msg_len & 0xFF) as u8,
+            ]);
+            hs.extend_from_slice(&[
+                ((list_len >> 16) & 0xFF) as u8,
+                ((list_len >> 8) & 0xFF) as u8,
+                (list_len & 0xFF) as u8,
+            ]);
+            hs.extend_from_slice(&[
+                ((clen >> 16) & 0xFF) as u8,
+                ((clen >> 8) & 0xFF) as u8,
+                (clen & 0xFF) as u8,
+            ]);
             hs.extend_from_slice(&cert_der);
 
             // ServerHelloDone (type 14, len 0)
@@ -265,14 +281,25 @@ fn assert_valid_pinned_cbom_1_6(cbom_path: &Path) -> Value {
 
     assert_eq!(doc["bomFormat"], "CycloneDX");
     assert_eq!(doc["specVersion"], "1.6");
-    assert!(is_rfc3339_utc(doc["metadata"]["timestamp"].as_str().unwrap()));
+    assert!(is_rfc3339_utc(
+        doc["metadata"]["timestamp"].as_str().unwrap()
+    ));
 
     let comps = doc["components"].as_array().unwrap();
     let all_bom_refs: HashSet<String> = comps
         .iter()
-        .map(|c| c["bom-ref"].as_str().expect("every component needs bom-ref").to_string())
+        .map(|c| {
+            c["bom-ref"]
+                .as_str()
+                .expect("every component needs bom-ref")
+                .to_string()
+        })
         .collect();
-    assert_eq!(all_bom_refs.len(), comps.len(), "bom-ref IDs must be unique");
+    assert_eq!(
+        all_bom_refs.len(),
+        comps.len(),
+        "bom-ref IDs must be unique"
+    );
 
     for c in comps {
         assert_eq!(c["type"], "cryptographic-asset");
@@ -290,33 +317,54 @@ fn assert_valid_pinned_cbom_1_6(cbom_path: &Path) -> Value {
             "certificate" => {
                 let certp = &cp["certificateProperties"];
                 if let Some(nb) = certp.get("notValidBefore").and_then(|v| v.as_str()) {
-                    assert!(is_rfc3339_utc(nb), "notValidBefore '{nb}' is not RFC 3339 UTC");
+                    assert!(
+                        is_rfc3339_utc(nb),
+                        "notValidBefore '{nb}' is not RFC 3339 UTC"
+                    );
                 }
                 if let Some(na) = certp.get("notValidAfter").and_then(|v| v.as_str()) {
-                    assert!(is_rfc3339_utc(na), "notValidAfter '{na}' is not RFC 3339 UTC");
+                    assert!(
+                        is_rfc3339_utc(na),
+                        "notValidAfter '{na}' is not RFC 3339 UTC"
+                    );
                 }
                 if let Some(sref) = certp.get("signatureAlgorithmRef").and_then(|v| v.as_str()) {
-                    assert!(all_bom_refs.contains(sref), "dangling signatureAlgorithmRef '{sref}'");
+                    assert!(
+                        all_bom_refs.contains(sref),
+                        "dangling signatureAlgorithmRef '{sref}'"
+                    );
                 }
                 if let Some(pkref) = certp.get("subjectPublicKeyRef").and_then(|v| v.as_str()) {
-                    assert!(all_bom_refs.contains(pkref), "dangling subjectPublicKeyRef '{pkref}'");
+                    assert!(
+                        all_bom_refs.contains(pkref),
+                        "dangling subjectPublicKeyRef '{pkref}'"
+                    );
                 }
             }
             "protocol" => {
                 let protop = &cp["protocolProperties"];
                 let ptype = protop["type"].as_str().unwrap();
-                assert!(allowed_proto_types.contains(ptype), "invalid protocol type '{ptype}'");
+                assert!(
+                    allowed_proto_types.contains(ptype),
+                    "invalid protocol type '{ptype}'"
+                );
                 if let Some(arr) = protop.get("cryptoRefArray").and_then(|v| v.as_array()) {
                     for r in arr {
                         let rstr = r.as_str().unwrap();
-                        assert!(all_bom_refs.contains(rstr), "dangling cryptoRefArray ref '{rstr}'");
+                        assert!(
+                            all_bom_refs.contains(rstr),
+                            "dangling cryptoRefArray ref '{rstr}'"
+                        );
                     }
                 }
             }
             "related-crypto-material" => {
                 let matp = &cp["relatedCryptoMaterialProperties"];
                 if let Some(aref) = matp.get("algorithmRef").and_then(|v| v.as_str()) {
-                    assert!(all_bom_refs.contains(aref), "dangling algorithmRef '{aref}'");
+                    assert!(
+                        all_bom_refs.contains(aref),
+                        "dangling algorithmRef '{aref}'"
+                    );
                 }
             }
             other => panic!("unexpected assetType: {other}"),
@@ -341,7 +389,10 @@ fn assert_valid_pinned_cbom_1_6(cbom_path: &Path) -> Value {
             ])
             .status()
             .unwrap();
-        assert!(status.success(), "scripts/validate-schemas.py rejected CBOM");
+        assert!(
+            status.success(),
+            "scripts/validate-schemas.py rejected CBOM"
+        );
     }
 
     doc
@@ -353,7 +404,8 @@ fn cbom_cli_tls_only_validates_rfc3339_and_primitives() {
         return; // Air-gapped container with only loopback
     };
     let tls_addr = spawn_synthetic_tls12_server(ip);
-    let out_file = std::env::temp_dir().join(format!("sentinel_cbom_tls_{}.json", std::process::id()));
+    let out_file =
+        std::env::temp_dir().join(format!("sentinel_cbom_tls_{}.json", std::process::id()));
 
     let status = Command::new(sentinel_bin())
         .args([
@@ -393,7 +445,8 @@ fn cbom_cli_ssh_only_contains_expected_observations() {
         return;
     };
     let ssh_addr = spawn_synthetic_ssh_server(ip);
-    let out_file = std::env::temp_dir().join(format!("sentinel_cbom_ssh_{}.json", std::process::id()));
+    let out_file =
+        std::env::temp_dir().join(format!("sentinel_cbom_ssh_{}.json", std::process::id()));
 
     let status = Command::new(sentinel_bin())
         .args([
@@ -417,7 +470,10 @@ fn cbom_cli_ssh_only_contains_expected_observations() {
     let _ = fs::remove_file(&out_file);
 
     let comps = doc["components"].as_array().unwrap();
-    assert!(!comps.is_empty(), "SSH-only CBOM must not have empty components");
+    assert!(
+        !comps.is_empty(),
+        "SSH-only CBOM must not have empty components"
+    );
 
     // Assert SSH protocol component + hybrid combiner + constituent kem & key-agree + hostkey signature
     assert!(comps.iter().any(|c| {
@@ -512,9 +568,7 @@ fn cbom_cli_local_only_and_mixed_inputs_validate() {
             c["cryptoProperties"]["assetType"] == "protocol"
                 && c["cryptoProperties"]["protocolProperties"]["type"] == "ssh"
         }));
-        assert!(mix_comps
-            .iter()
-            .any(|c| c["name"] == "RSA-1024"));
+        assert!(mix_comps.iter().any(|c| c["name"] == "RSA-1024"));
     }
 
     let _ = fs::remove_dir_all(&tmp_dir);
@@ -523,7 +577,8 @@ fn cbom_cli_local_only_and_mixed_inputs_validate() {
 #[test]
 fn sarif_cli_output_validates_against_pinned_schema() {
     let root = workspace_root();
-    let sarif_schema_text = fs::read_to_string(root.join("schemas/sarif-2.1.0.schema.json")).unwrap();
+    let sarif_schema_text =
+        fs::read_to_string(root.join("schemas/sarif-2.1.0.schema.json")).unwrap();
     let _sarif_schema: Value = serde_json::from_str(&sarif_schema_text).unwrap();
 
     let tmp_dir = std::env::temp_dir().join(format!("sentinel_sarif_{}", std::process::id()));
@@ -553,9 +608,9 @@ fn sarif_cli_output_validates_against_pinned_schema() {
     let doc: Value = serde_json::from_str(&fs::read_to_string(&sarif_out).unwrap()).unwrap();
     assert_eq!(doc["version"], "2.1.0");
     let results = doc["runs"][0]["results"].as_array().unwrap();
-    assert!(results.iter().any(|r| {
-        r["ruleId"] == "RSA-1024-KEY-OR-CERT" && r["level"] == "error"
-    }));
+    assert!(results
+        .iter()
+        .any(|r| { r["ruleId"] == "RSA-1024-KEY-OR-CERT" && r["level"] == "error" }));
 
     if Command::new("python3")
         .args(["-c", "import jsonschema"])
@@ -568,7 +623,10 @@ fn sarif_cli_output_validates_against_pinned_schema() {
             .args(["--kind", "sarif", "--input", sarif_out.to_str().unwrap()])
             .status()
             .unwrap();
-        assert!(py_st.success(), "scripts/validate-schemas.py rejected SARIF");
+        assert!(
+            py_st.success(),
+            "scripts/validate-schemas.py rejected SARIF"
+        );
     }
 
     let _ = fs::remove_dir_all(&tmp_dir);

@@ -114,10 +114,8 @@ fn is_candidate_crypto_file(path: &Path) -> bool {
         .unwrap_or_default()
         .to_ascii_lowercase();
 
-    matches!(
-        ext.as_str(),
-        "pem" | "crt" | "cer" | "der" | "pub" | "key"
-    ) || fname == "authorized_keys"
+    matches!(ext.as_str(), "pem" | "crt" | "cer" | "der" | "pub" | "key")
+        || fname == "authorized_keys"
         || fname == "known_hosts"
         || fname.starts_with("id_rsa")
         || fname.starts_with("id_dsa")

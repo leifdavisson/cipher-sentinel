@@ -13,9 +13,7 @@ use crate::cert_inspector::{inspect_der_certificate, PublicKeyInventory};
 use crate::cipher_catalog::{
     format_named_group, format_tls_version, lookup_cipher, CipherInfo, ExtensiveProbeGroup,
 };
-use crate::tls13_decrypt::{
-    try_decrypt_tls13_certificates, EphemeralClientKeys, Tls13CertOutcome,
-};
+use crate::tls13_decrypt::{try_decrypt_tls13_certificates, EphemeralClientKeys, Tls13CertOutcome};
 
 /// Status of X.509 certificate chain collection during a TLS probe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,8 +62,7 @@ pub enum TlsProberError {
 
 const DEFAULT_DUAL_CIPHERS: &[u16] = &[
     // TLS 1.3
-    0x1301, 0x1302, 0x1303,
-    // TLS 1.2 ECDHE AEAD
+    0x1301, 0x1302, 0x1303, // TLS 1.2 ECDHE AEAD
     0xC02B, 0xC02C, 0xC02F, 0xC030, 0xCCA8, 0xCCA9,
     // TLS 1.2 CBC & Static-RSA fallback so legacy RSA-1024 appliances still complete ServerHello+Cert
     0xC013, 0xC014, 0x009C, 0x009D, 0x002F, 0x0035, 0x000A,
@@ -120,8 +117,7 @@ impl PreparedTlsProbe {
             key_shares: &key_shares,
         };
 
-        let client_hello_record =
-            build_client_hello_record(&spec).map_err(TlsProberError::Wire)?;
+        let client_hello_record = build_client_hello_record(&spec).map_err(TlsProberError::Wire)?;
 
         Ok(Self {
             label: "Primary TLS 1.3 (X25519MLKEM768) + TLS 1.2 Probe".to_string(),
@@ -163,15 +159,18 @@ impl PreparedTlsProbe {
             random,
             session_id: &session_id,
             cipher_suites: group.ciphers,
-            sni: if group.client_version >= 0x0301 { sni } else { None },
+            sni: if group.client_version >= 0x0301 {
+                sni
+            } else {
+                None
+            },
             supported_versions: group.supported_versions,
             supported_groups: groups,
             signature_algorithms: sigs,
             key_shares: &[],
         };
 
-        let client_hello_record =
-            build_client_hello_record(&spec).map_err(TlsProberError::Wire)?;
+        let client_hello_record = build_client_hello_record(&spec).map_err(TlsProberError::Wire)?;
 
         Ok(Self {
             label: group.label.to_string(),
@@ -331,8 +330,9 @@ impl PreparedTlsProbe {
                 cert_status = CertCollectionStatus::NotPresented;
             } else {
                 cert_status = CertCollectionStatus::Incomplete {
-                    reason: "INCOMPLETE: Server closed stream before Certificate or ServerHelloDone"
-                        .to_string(),
+                    reason:
+                        "INCOMPLETE: Server closed stream before Certificate or ServerHelloDone"
+                            .to_string(),
                 };
             }
         }

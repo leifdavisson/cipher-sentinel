@@ -113,7 +113,10 @@ mod tests {
         // IMDS & loopback blocked even when AllowEnterprisePrivate is active
         assert!(!is_safe_ip(mapped_imds, IpPolicy::PublicOnly));
         assert!(!is_safe_ip(mapped_imds, IpPolicy::AllowEnterprisePrivate));
-        assert!(!is_safe_ip(mapped_loopback, IpPolicy::AllowEnterprisePrivate));
+        assert!(!is_safe_ip(
+            mapped_loopback,
+            IpPolicy::AllowEnterprisePrivate
+        ));
     }
 }
 

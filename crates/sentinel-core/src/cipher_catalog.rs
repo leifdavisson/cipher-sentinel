@@ -32,51 +32,138 @@ pub fn lookup_cipher(code: u16) -> CipherInfo {
         // TLS 1.3 (RFC 8446)
         0x1301 => ("TLS_AES_128_GCM_SHA256", CipherPosture::StrongForwardSecret),
         0x1302 => ("TLS_AES_256_GCM_SHA384", CipherPosture::StrongForwardSecret),
-        0x1303 => ("TLS_CHACHA20_POLY1305_SHA256", CipherPosture::StrongForwardSecret),
+        0x1303 => (
+            "TLS_CHACHA20_POLY1305_SHA256",
+            CipherPosture::StrongForwardSecret,
+        ),
         0x1304 => ("TLS_AES_128_CCM_SHA256", CipherPosture::StrongForwardSecret),
         0x1305 => ("TLS_AES_128_CCM_8_SHA256", CipherPosture::WeakLegacyCbc),
 
         // TLS 1.2 ECDHE AEAD (Forward Secret)
-        0xC02B => ("TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", CipherPosture::StrongForwardSecret),
-        0xC02C => ("TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", CipherPosture::StrongForwardSecret),
-        0xC02F => ("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", CipherPosture::StrongForwardSecret),
-        0xC030 => ("TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", CipherPosture::StrongForwardSecret),
-        0xCCA8 => ("TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256", CipherPosture::StrongForwardSecret),
-        0xCCA9 => ("TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256", CipherPosture::StrongForwardSecret),
+        0xC02B => (
+            "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+            CipherPosture::StrongForwardSecret,
+        ),
+        0xC02C => (
+            "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+            CipherPosture::StrongForwardSecret,
+        ),
+        0xC02F => (
+            "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+            CipherPosture::StrongForwardSecret,
+        ),
+        0xC030 => (
+            "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+            CipherPosture::StrongForwardSecret,
+        ),
+        0xCCA8 => (
+            "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+            CipherPosture::StrongForwardSecret,
+        ),
+        0xCCA9 => (
+            "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+            CipherPosture::StrongForwardSecret,
+        ),
 
         // TLS 1.2 DHE AEAD
-        0x009E => ("TLS_DHE_RSA_WITH_AES_128_GCM_SHA256", CipherPosture::StrongForwardSecret),
-        0x009F => ("TLS_DHE_RSA_WITH_AES_256_GCM_SHA384", CipherPosture::StrongForwardSecret),
+        0x009E => (
+            "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256",
+            CipherPosture::StrongForwardSecret,
+        ),
+        0x009F => (
+            "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384",
+            CipherPosture::StrongForwardSecret,
+        ),
 
         // TLS 1.2 ECDHE / DHE CBC (Legacy MAC)
-        0xC013 => ("TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA", CipherPosture::WeakLegacyCbc),
-        0xC014 => ("TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA", CipherPosture::WeakLegacyCbc),
-        0xC009 => ("TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA", CipherPosture::WeakLegacyCbc),
-        0xC00A => ("TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA", CipherPosture::WeakLegacyCbc),
-        0xC027 => ("TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256", CipherPosture::WeakLegacyCbc),
-        0xC028 => ("TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384", CipherPosture::WeakLegacyCbc),
-        0x0033 => ("TLS_DHE_RSA_WITH_AES_128_CBC_SHA", CipherPosture::WeakLegacyCbc),
-        0x0039 => ("TLS_DHE_RSA_WITH_AES_256_CBC_SHA", CipherPosture::WeakLegacyCbc),
+        0xC013 => (
+            "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
+            CipherPosture::WeakLegacyCbc,
+        ),
+        0xC014 => (
+            "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA",
+            CipherPosture::WeakLegacyCbc,
+        ),
+        0xC009 => (
+            "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA",
+            CipherPosture::WeakLegacyCbc,
+        ),
+        0xC00A => (
+            "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA",
+            CipherPosture::WeakLegacyCbc,
+        ),
+        0xC027 => (
+            "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256",
+            CipherPosture::WeakLegacyCbc,
+        ),
+        0xC028 => (
+            "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384",
+            CipherPosture::WeakLegacyCbc,
+        ),
+        0x0033 => (
+            "TLS_DHE_RSA_WITH_AES_128_CBC_SHA",
+            CipherPosture::WeakLegacyCbc,
+        ),
+        0x0039 => (
+            "TLS_DHE_RSA_WITH_AES_256_CBC_SHA",
+            CipherPosture::WeakLegacyCbc,
+        ),
 
         // Static-RSA Key Transport (NO Forward Secrecy — Harvest-Now-Decrypt-Later vulnerable!)
-        0x002F => ("TLS_RSA_WITH_AES_128_CBC_SHA", CipherPosture::StaticRsaNoPfs),
-        0x0035 => ("TLS_RSA_WITH_AES_256_CBC_SHA", CipherPosture::StaticRsaNoPfs),
-        0x003C => ("TLS_RSA_WITH_AES_128_CBC_SHA256", CipherPosture::StaticRsaNoPfs),
-        0x003D => ("TLS_RSA_WITH_AES_256_CBC_SHA256", CipherPosture::StaticRsaNoPfs),
-        0x009C => ("TLS_RSA_WITH_AES_128_GCM_SHA256", CipherPosture::StaticRsaNoPfs),
-        0x009D => ("TLS_RSA_WITH_AES_256_GCM_SHA384", CipherPosture::StaticRsaNoPfs),
+        0x002F => (
+            "TLS_RSA_WITH_AES_128_CBC_SHA",
+            CipherPosture::StaticRsaNoPfs,
+        ),
+        0x0035 => (
+            "TLS_RSA_WITH_AES_256_CBC_SHA",
+            CipherPosture::StaticRsaNoPfs,
+        ),
+        0x003C => (
+            "TLS_RSA_WITH_AES_128_CBC_SHA256",
+            CipherPosture::StaticRsaNoPfs,
+        ),
+        0x003D => (
+            "TLS_RSA_WITH_AES_256_CBC_SHA256",
+            CipherPosture::StaticRsaNoPfs,
+        ),
+        0x009C => (
+            "TLS_RSA_WITH_AES_128_GCM_SHA256",
+            CipherPosture::StaticRsaNoPfs,
+        ),
+        0x009D => (
+            "TLS_RSA_WITH_AES_256_GCM_SHA384",
+            CipherPosture::StaticRsaNoPfs,
+        ),
 
         // Broken / Critical Legacy Ciphers (3DES, RC4, NULL, EXPORT)
-        0x000A => ("TLS_RSA_WITH_3DES_EDE_CBC_SHA", CipherPosture::BrokenCritical),
-        0xC012 => ("TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA", CipherPosture::BrokenCritical),
-        0x0016 => ("TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA", CipherPosture::BrokenCritical),
+        0x000A => (
+            "TLS_RSA_WITH_3DES_EDE_CBC_SHA",
+            CipherPosture::BrokenCritical,
+        ),
+        0xC012 => (
+            "TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA",
+            CipherPosture::BrokenCritical,
+        ),
+        0x0016 => (
+            "TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA",
+            CipherPosture::BrokenCritical,
+        ),
         0x0004 => ("TLS_RSA_WITH_RC4_128_MD5", CipherPosture::BrokenCritical),
         0x0005 => ("TLS_RSA_WITH_RC4_128_SHA", CipherPosture::BrokenCritical),
-        0xC011 => ("TLS_ECDHE_RSA_WITH_RC4_128_SHA", CipherPosture::BrokenCritical),
+        0xC011 => (
+            "TLS_ECDHE_RSA_WITH_RC4_128_SHA",
+            CipherPosture::BrokenCritical,
+        ),
         0x0001 => ("TLS_RSA_WITH_NULL_MD5", CipherPosture::BrokenCritical),
         0x0002 => ("TLS_RSA_WITH_NULL_SHA", CipherPosture::BrokenCritical),
-        0x0003 => ("TLS_RSA_EXPORT_WITH_RC4_40_MD5", CipherPosture::BrokenCritical),
-        0x0008 => ("TLS_RSA_EXPORT_WITH_DES40_CBC_SHA", CipherPosture::BrokenCritical),
+        0x0003 => (
+            "TLS_RSA_EXPORT_WITH_RC4_40_MD5",
+            CipherPosture::BrokenCritical,
+        ),
+        0x0008 => (
+            "TLS_RSA_EXPORT_WITH_DES40_CBC_SHA",
+            CipherPosture::BrokenCritical,
+        ),
 
         _ => ("TLS_UNKNOWN_CIPHER", CipherPosture::Unknown),
     };
@@ -170,6 +257,8 @@ pub const EXTENSIVE_PROBE_CATALOG: &[ExtensiveProbeGroup] = &[
         label: "TLS 1.2 Weak CBC-Mode Ciphers",
         client_version: 0x0303,
         supported_versions: &[0x0303],
-        ciphers: &[0xC013, 0xC014, 0xC009, 0xC00A, 0xC027, 0xC028, 0x0033, 0x0039],
+        ciphers: &[
+            0xC013, 0xC014, 0xC009, 0xC00A, 0xC027, 0xC028, 0x0033, 0x0039,
+        ],
     },
 ];
