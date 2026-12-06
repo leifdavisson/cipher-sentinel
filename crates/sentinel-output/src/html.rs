@@ -149,7 +149,7 @@ pub fn render_html_report(report: &ScanReport) -> String {
     );
     let _ = writeln!(
         out,
-        "    <div class=\"card\"><div class=\"meta\">PQC Hybrid Ready</div><div class=\"kpi-val\">{pqc_ready_targets} / {total_targets}</div></div>"
+        "    <div class=\"card\"><div class=\"meta\">PQC KEX Ready</div><div class=\"kpi-val\">{pqc_ready_targets} / {total_targets}</div></div>"
     );
     let _ = writeln!(
         out,
@@ -165,7 +165,7 @@ pub fn render_html_report(report: &ScanReport) -> String {
 
     if !report.target_outcomes.is_empty() {
         let _ = writeln!(out, "  <h2>Network Endpoints</h2>");
-        let _ = writeln!(out, "  <table><thead><tr><th>Target</th><th>Answered Address</th><th>Budget</th><th>Protocol &amp; Cipher Observations</th><th>PQC Hybrid</th></tr></thead><tbody>");
+        let _ = writeln!(out, "  <table><thead><tr><th>Target</th><th>Answered Address</th><th>Budget</th><th>Protocol &amp; Cipher Observations</th><th>PQC KEX</th></tr></thead><tbody>");
         for t in &report.target_outcomes {
             let ans = t
                 .answered_addr
@@ -209,11 +209,23 @@ pub fn render_html_report(report: &ScanReport) -> String {
                     ssh.offers_legacy_ssh_rsa
                 );
             }
-            let is_pqc = t.tls_probes.iter().any(|p| p.is_pqc_hybrid_kex)
+            let has_hybrid = t
+                .tls_probes
+                .iter()
+                .any(|p| p.pqc_kex_mode == sentinel_core::cipher_catalog::PqcKexMode::Hybrid)
                 || t.ssh_probe
                     .as_ref()
                     .is_some_and(|s| s.supports_mlkem768x25519 || s.supports_sntrup761x25519);
-            let pqc_badge = if is_pqc {
+            let has_pure_pqc = t
+                .tls_probes
+                .iter()
+                .any(|p| p.pqc_kex_mode == sentinel_core::cipher_catalog::PqcKexMode::PurePqc);
+            let is_pqc = t.tls_probes.iter().any(|p| p.is_pqc_hybrid_kex) || has_hybrid;
+            let pqc_badge = if has_hybrid {
+                "<span class=\"badge sev-ok\">YES (Hybrid)</span>"
+            } else if has_pure_pqc {
+                "<span class=\"badge sev-ok\">YES (Pure)</span>"
+            } else if is_pqc {
                 "<span class=\"badge sev-ok\">YES</span>"
             } else {
                 "<span class=\"badge sev-medium\">NO</span>"
@@ -271,12 +283,25 @@ pub fn render_html_report(report: &ScanReport) -> String {
         "  <h2>Findings &amp; Remediation ({})</h2>",
         report.findings.len()
     );
-    if report.findings.is_empty() {
+    let unscanned = report.unscanned_target_count();
+    let total_targets = report.target_outcomes.len();
+    if unscanned > 0 {
+        let what = if report.findings.is_empty() {
+            "No findings, but this is not a clean result."
+        } else {
+            "Their findings are missing."
+        };
+        let _ = writeln!(
+            out,
+            "  <div class=\"card\"><strong>{unscanned} of {total_targets} network target(s) could not be scanned.</strong> {what}</div>"
+        );
+    } else if report.findings.is_empty() {
         let _ = writeln!(
             out,
             "  <div class=\"card\">No cryptographic policy findings detected.</div>"
         );
-    } else {
+    }
+    if !report.findings.is_empty() {
         for f in &report.findings {
             let loc = match f.line {
                 Some(ln) => format!("{}:{ln}", f.location),
@@ -369,5 +394,30 @@ mod tests {
         assert!(!html.contains("<script>"));
         assert!(!html.contains("<img src=x"));
         assert!(html.contains("&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt;"));
+    }
+
+    #[test]
+    fn html_report_does_not_call_an_unscanned_target_clean() {
+        let report = ScanReport {
+            scanned_at: Utc::now(),
+            mode: "fast".to_string(),
+            target_outcomes: vec![sentinel_scanner::engine::TargetScanOutcome {
+                target: "10.0.0.9:443".to_string(),
+                resolved_ip: None,
+                answered_addr: None,
+                connections_used: 1,
+                max_connection_budget: 10,
+                tls_probes: Vec::new(),
+                ssh_probe: None,
+                skipped_or_error: Some("connect timed out".to_string()),
+            }],
+            local_discoveries: Vec::new(),
+            local_skipped: Vec::new(),
+            local_permission_denied_count: 0,
+            findings: Vec::new(),
+        };
+        let html = render_html_report(&report);
+        assert!(!html.contains("No cryptographic policy findings detected."));
+        assert!(html.contains("1 of 1 network target(s) could not be scanned."));
     }
 }
