@@ -1,11 +1,11 @@
 // Copyright (C) 2026 Cipher Sentinel Contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -46,6 +46,9 @@ pub struct ScanJobConfig {
     pub allow_private: bool,
     pub probe_ssh: bool,
     pub quiet: bool,
+    /// Optional cap on TCP connections to any one IP address across ALL targets in the job
+    /// (for example several host names or ports on one server). `None` = per-target budget only.
+    pub max_connections_per_ip: Option<u32>,
 }
 
 impl Default for ScanJobConfig {
@@ -60,6 +63,7 @@ impl Default for ScanJobConfig {
             allow_private: false,
             probe_ssh: false,
             quiet: false,
+            max_connections_per_ip: None,
         }
     }
 }
@@ -150,25 +154,98 @@ struct NetworkWorkerConfig<'a> {
 struct PacerState {
     limiter: RateLimiter,
     last_ip_connect: HashMap<IpAddr, Instant>,
+    /// Connections issued per IP across all targets (for `max_connections_per_ip`).
+    ip_connections: HashMap<IpAddr, u32>,
+    /// IPs with a connection currently open: at most one at a time per IP.
+    ip_in_flight: HashSet<IpAddr>,
 }
 
 struct SharedPacer {
     epoch: Instant,
     state: Mutex<PacerState>,
+    ip_released: Condvar,
+    max_connections_per_ip: Option<u32>,
+}
+
+/// Holds an IP's single in-flight slot; released (and waiters woken) on drop.
+struct IpLease<'a> {
+    pacer: &'a SharedPacer,
+    ip: IpAddr,
+}
+
+impl Drop for IpLease<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.pacer.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.ip_in_flight.remove(&self.ip);
+        drop(guard);
+        self.pacer.ip_released.notify_all();
+    }
+}
+
+/// Error text recorded when the job-wide per-IP connection cap stops a target.
+fn per_ip_budget_exhausted_note(ip: IpAddr, cap: u32) -> String {
+    format!("per-IP connection budget exhausted ({cap} connections to {ip} across all targets)")
 }
 
 impl SharedPacer {
-    fn new(max_rps: u32, epoch: Instant) -> Self {
+    fn new(max_rps: u32, epoch: Instant, max_connections_per_ip: Option<u32>) -> Self {
+        Self::with_limiter(RateLimiter::new(max_rps), epoch, max_connections_per_ip)
+    }
+
+    fn with_limiter(
+        limiter: RateLimiter,
+        epoch: Instant,
+        max_connections_per_ip: Option<u32>,
+    ) -> Self {
         Self {
             epoch,
             state: Mutex::new(PacerState {
-                limiter: RateLimiter::new(max_rps),
+                limiter,
                 last_ip_connect: HashMap::new(),
+                ip_connections: HashMap::new(),
+                ip_in_flight: HashSet::new(),
             }),
+            ip_released: Condvar::new(),
+            max_connections_per_ip,
         }
     }
 
-    fn acquire_for_ip(&self, ip: IpAddr) -> ConnectionPermit {
+    /// `true` when the job-wide per-IP cap for `ip` is already used up (checked before a target
+    /// takes a slot from its own budget, so `connections_used` stays exact).
+    fn per_ip_exhausted(&self, ip: IpAddr) -> bool {
+        let Some(cap) = self.max_connections_per_ip else {
+            return false;
+        };
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.ip_connections.get(&ip).copied().unwrap_or(0) >= cap
+    }
+
+    /// The job-wide per-IP cap (only meaningful when `acquire_for_ip` returned `None`).
+    fn cap(&self) -> u32 {
+        self.max_connections_per_ip.unwrap_or(u32::MAX)
+    }
+
+    /// Waits until `ip` has no other connection open, honours the per-IP spacing and the global
+    /// rate limit, then returns a permit plus a lease that keeps other targets off this IP until
+    /// it is dropped. Returns `None` when the job-wide per-IP connection cap is used up.
+    fn acquire_for_ip(&self, ip: IpAddr) -> Option<(ConnectionPermit, IpLease<'_>)> {
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            while guard.ip_in_flight.contains(&ip) {
+                guard = self
+                    .ip_released
+                    .wait(guard)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+            if let Some(cap) = self.max_connections_per_ip {
+                if guard.ip_connections.get(&ip).copied().unwrap_or(0) >= cap {
+                    return None;
+                }
+            }
+            guard.ip_in_flight.insert(ip);
+        }
+        // From here on the lease owns the IP's slot, so every exit path releases it.
+        let lease = IpLease { pacer: self, ip };
         loop {
             let sleep_dur = {
                 let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -185,7 +262,8 @@ impl SharedPacer {
                     let now_ms = self.epoch.elapsed().as_millis() as u64;
                     if let Some(permit) = guard.limiter.try_acquire(now_ms) {
                         guard.last_ip_connect.insert(ip, now_inst);
-                        return permit;
+                        *guard.ip_connections.entry(ip).or_insert(0) += 1;
+                        return Some((permit, lease));
                     }
                     Duration::from_millis(15)
                 } else {
@@ -197,6 +275,38 @@ impl SharedPacer {
     }
 }
 
+/// Removes targets that normalise to the same endpoint (scheme, lower-cased host, port and SNI),
+/// so `host`, `HOST:443` and `tls://host:443` are scanned once and share one connection budget.
+/// Returns the kept targets in input order, plus `(duplicate, kept)` pairs for reporting.
+pub fn merge_duplicate_targets(
+    targets: &[String],
+    force_ssh: bool,
+) -> (Vec<String>, Vec<(String, String)>) {
+    let mut seen: HashMap<(String, bool, Option<String>), usize> = HashMap::new();
+    let mut kept: Vec<String> = Vec::with_capacity(targets.len());
+    let mut merged = Vec::new();
+    for raw in targets {
+        let (normalized, has_ssh_scheme, sni) = normalize_network_target(raw, force_ssh);
+        let normalized = normalized.to_ascii_lowercase();
+        // Same rule as the scanner: an `ssh://` scheme, `--ssh`, or port 22 means SSH, which has no SNI.
+        let is_ssh = has_ssh_scheme || force_ssh || normalized.ends_with(":22");
+        let sni = if is_ssh {
+            None
+        } else {
+            sni.map(|h| h.to_ascii_lowercase())
+        };
+        let key = (normalized, is_ssh, sni);
+        match seen.get(&key) {
+            Some(&idx) => merged.push((raw.clone(), kept[idx].clone())),
+            None => {
+                seen.insert(key, kept.len());
+                kept.push(raw.clone());
+            }
+        }
+    }
+    (kept, merged)
+}
+
 pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, sentinel_rules::RulesError> {
     let rules = RulesEngine::load_embedded()?;
     let ip_policy = if config.allow_private {
@@ -204,14 +314,21 @@ pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, sentinel_rules
     } else {
         IpPolicy::PublicOnly
     };
-    let pacer = SharedPacer::new(config.max_rps, Instant::now());
+    let (targets, merged) = merge_duplicate_targets(&config.targets, config.probe_ssh);
+    if !config.quiet {
+        for (dup, kept) in &merged {
+            eprintln!("[sentinel] Duplicate target {dup:?} is the same endpoint as {kept:?}; scanning it once.");
+        }
+    }
+    let pacer = SharedPacer::new(
+        config.max_rps,
+        Instant::now(),
+        config.max_connections_per_ip.map(|n| n.max(1)),
+    );
     let timeout = Duration::from_millis(config.timeout_ms.clamp(100, 30_000));
-    let worker_count = config
-        .concurrency
-        .clamp(1, 32)
-        .min(config.targets.len().max(1));
+    let worker_count = config.concurrency.clamp(1, 32).min(targets.len().max(1));
 
-    let mut target_outcomes = Vec::with_capacity(config.targets.len());
+    let mut target_outcomes = Vec::with_capacity(targets.len());
     let mut findings = Vec::new();
 
     let worker_cfg = NetworkWorkerConfig {
@@ -225,7 +342,7 @@ pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, sentinel_rules
     };
 
     let scan_start = Instant::now();
-    let total_targets = config.targets.len();
+    let total_targets = targets.len();
     let emit_progress = !config.quiet && total_targets > 1;
     let progress_step = (total_targets / 4).clamp(8, 32);
 
@@ -238,7 +355,7 @@ pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, sentinel_rules
     }
 
     if total_targets <= 1 || worker_count == 1 {
-        for (i, raw_target) in config.targets.iter().enumerate() {
+        for (i, raw_target) in targets.iter().enumerate() {
             let (outcome, target_findings) = scan_single_network_target(raw_target, &worker_cfg);
             target_outcomes.push(outcome);
             findings.extend(target_findings);
@@ -264,7 +381,7 @@ pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, sentinel_rules
                     if idx >= total_targets {
                         break;
                     }
-                    let res = scan_single_network_target(&config.targets[idx], &worker_cfg);
+                    let res = scan_single_network_target(&targets[idx], &worker_cfg);
                     let mut guard = slots.lock().unwrap_or_else(|e| e.into_inner());
                     guard[idx] = Some(res);
                     drop(guard);
@@ -401,13 +518,7 @@ pub fn scan_resolved_target_candidates(
 ) -> TargetScanOutcome {
     let rps = runtime.limiter.max_rps() as u32;
     let moved_limiter = core::mem::replace(runtime.limiter, RateLimiter::new(rps));
-    let pacer = SharedPacer {
-        epoch: runtime.epoch,
-        state: Mutex::new(PacerState {
-            limiter: moved_limiter,
-            last_ip_connect: HashMap::new(),
-        }),
-    };
+    let pacer = SharedPacer::with_limiter(moved_limiter, runtime.epoch, None);
     let out = scan_target_with_pacer(req, &pacer, runtime.rules, runtime.findings);
     *runtime.limiter = pacer
         .state
@@ -466,10 +577,18 @@ fn scan_target_with_pacer(
             if connect_timeouts >= MAX_CONNECT_TIMEOUT_ATTEMPTS_PER_TARGET {
                 break;
             }
+            let ip = cand.as_socket_addr().ip();
+            if pacer.per_ip_exhausted(ip) {
+                skipped_or_error = Some(per_ip_budget_exhausted_note(ip, pacer.cap()));
+                break;
+            }
             let Some(slot) = budget.take_slot() else {
                 break;
             };
-            let permit = pacer.acquire_for_ip(cand.as_socket_addr().ip());
+            let Some((permit, _ip_lease)) = pacer.acquire_for_ip(ip) else {
+                skipped_or_error = Some(per_ip_budget_exhausted_note(ip, pacer.cap()));
+                break;
+            };
             match exchange_ssh_kexinit(cand, permit, slot, &payload, req.timeout) {
                 Ok(raw_resp) => {
                     answered_safe_addr = Some(cand);
@@ -547,10 +666,18 @@ fn scan_target_with_pacer(
             if connect_timeouts >= MAX_CONNECT_TIMEOUT_ATTEMPTS_PER_TARGET {
                 break;
             }
+            let ip = cand.as_socket_addr().ip();
+            if pacer.per_ip_exhausted(ip) {
+                skipped_or_error = Some(per_ip_budget_exhausted_note(ip, pacer.cap()));
+                break;
+            }
             let Some(slot) = budget.take_slot() else {
                 break;
             };
-            let permit = pacer.acquire_for_ip(cand.as_socket_addr().ip());
+            let Some((permit, _ip_lease)) = pacer.acquire_for_ip(ip) else {
+                skipped_or_error = Some(per_ip_budget_exhausted_note(ip, pacer.cap()));
+                break;
+            };
             match exchange_tls_probe_bounded(
                 cand,
                 permit,
@@ -626,15 +753,20 @@ fn scan_target_with_pacer(
             if let Ok(prepared) =
                 PreparedTlsProbe::new_cipher_group_probe(static_rsa_group, req.sni_host)
             {
-                let permit = pacer.acquire_for_ip(reachable_addr.as_socket_addr().ip());
-                if let Ok(exch) = exchange_tls_probe_bounded(
-                    reachable_addr,
-                    permit,
-                    slot,
-                    &prepared,
-                    req.timeout,
-                    req.max_handshake_bytes,
-                ) {
+                let leased = pacer.acquire_for_ip(reachable_addr.as_socket_addr().ip());
+                let exchanged = leased.map(|(permit, ip_lease)| {
+                    let res = exchange_tls_probe_bounded(
+                        reachable_addr,
+                        permit,
+                        slot,
+                        &prepared,
+                        req.timeout,
+                        req.max_handshake_bytes,
+                    );
+                    drop(ip_lease);
+                    res
+                });
+                if let Some(Ok(exch)) = exchanged {
                     if let Ok(summary) = prepared.parse_server_records_with_hrr(
                         &exch.records,
                         exch.hrr_client_hello2_record.as_deref(),
@@ -661,7 +793,11 @@ fn scan_target_with_pacer(
             let Ok(prepared) = PreparedTlsProbe::new_cipher_group_probe(group, req.sni_host) else {
                 continue;
             };
-            let permit = pacer.acquire_for_ip(reachable_addr.as_socket_addr().ip());
+            let Some((permit, _ip_lease)) =
+                pacer.acquire_for_ip(reachable_addr.as_socket_addr().ip())
+            else {
+                break;
+            };
             match exchange_tls_probe_bounded(
                 reachable_addr,
                 permit,
