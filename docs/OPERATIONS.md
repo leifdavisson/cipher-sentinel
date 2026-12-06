@@ -4,7 +4,7 @@
 
 | Mode | Max Connections / Target | What It Checks | Recommended Use |
 |------|--------------------------|----------------|-----------------|
-| `fast` | `1` | Sends one dual TLS 1.3/1.2 `ClientHello` (`X25519MLKEM768` + `X25519`), inspects `ServerHello` cipher/PQC KEX, and extracts X.509 cert chain (decrypting TLS 1.3 `Certificate` or reading cleartext TLS ≤ 1.2 cert). | Production sweeps across sensitive load balancers and appliances. |
+| `fast` | `1` | Sends one dual TLS 1.3/1.2 `ClientHello` (`X25519MLKEM768` + `X25519`, automatically completing single-connection [RFC 8446 §4.1.4](https://www.rfc-editor.org/rfc/rfc8446#section-4.1.4) `HelloRetryRequest` retries for FIPS `secp256r1`), inspects `ServerHello` cipher/PQC KEX, and extracts X.509 cert chain. | Production sweeps across sensitive load balancers, `/24` subnets, and appliances. |
 | `audit` | `3` | Everything in `fast` + dedicated TLS 1.2 `TLS_RSA_WITH_*` static-RSA acceptance probe + unauthenticated [OpenSSH](https://www.openssh.com/) `KEXINIT` probe (on port 22, `--ssh`, or `ssh://host[:port]` targets). | Routine compliance & post-quantum readiness baselines. |
 | `extensive` | `<= 12` | Everything in `audit` + per-category weak cipher sweeps (`SSLv3`, `TLS 1.0`, `TLS 1.1`, `NULL`, `EXPORT`, `RC4`, `3DES`, `DHE`, `CBC`, `STATIC_RSA`). | Deep decommissioning audits to verify legacy ciphers are disabled. |
 
@@ -22,8 +22,9 @@
 3. **TLS 1.3 Handshake Reassembly & Early Transport Exit:**
    - TLS 1.3 encrypted handshake records are reassembled across multiple records up to `MAX_HANDSHAKE_BYTES` (`128 KiB`) and `--timeout-ms` until the complete `Certificate` message arrives. If a chain exceeds the byte or time bound before completion, `cert_status` explicitly reports `Incomplete` rather than silently reporting zero certificates.
    - Once `Certificate` is collected, `sentinel` closes the TCP socket (`Shutdown::Both`) as an **intentional early probe exit** prior to `ClientFinished`, never transmitting an unencrypted TLS 1.2 `close_notify` alert into an active TLS 1.3 cipher state.
-4. **Bounded Multi-Target Concurrency (`--concurrency` / `-j`):**
-   - Multiple network targets are scanned across a bounded `std::thread::scope` worker pool (`--concurrency <1..=32>`, default `4`, preserving input target order) coordinated by a shared global `RateLimiter` (`--max-rps`) and a `40ms` per-IP burst spacer so virtual hosts sharing one IP do not trip upstream connection rate limits. Pass `-j 1` for strictly sequential execution.
+4. **Bounded Multi-Target Concurrency (`--concurrency` / `-j`) & Subnet Caps (`--targets-file` / `--max-hosts`):**
+   - Multiple network targets—including newline/comment-aware `--targets-file <path>` (`-T`) inventories and IPv4/IPv6 CIDR blocks (`10.0.0.0/24`, `[3fff:0abc::]/120:8443`)—are expanded under a [Kani](https://github.com/model-checking/kani)-proved host ceiling (`--max-hosts <1..=4096>`, default `256`, rejecting accidental `/8` or `/64` typos with exit code `2` before allocating).
+   - Targets are scanned across a bounded `std::thread::scope` worker pool (`--concurrency <1..=32>`, default `4`, preserving input target order) coordinated by a shared global `RateLimiter` (`--max-rps`) and a `40ms` per-IP burst spacer so virtual hosts sharing one IP do not trip upstream connection rate limits. Pass `-j 1` for strictly sequential execution.
 
 ---
 

@@ -22,8 +22,8 @@ sentinel scan -t example.com:443 -m fast -f json -o report.json
 # Compliance baseline: adds TLS 1.2 static-RSA check or SSH KEXINIT check (<= 3 TCP conns/target)
 sentinel scan -t example.com:443 -t ssh://git.example.com:22 -m audit -f cbom -o cbom.json
 
-# Private RFC 1918 / RFC 6598 CGNAT / IPv6 ULA targets require explicit --allow-private
-sentinel scan -t 10.0.0.15:443 -m extensive --allow-private -f sarif -o findings.sarif
+# Private RFC 1918 / RFC 6598 CGNAT / IPv6 ULA / bounded CIDR or --targets-file (-T)
+sentinel scan -t 10.0.0.0/24 -T targets.txt --max-hosts 512 -m fast -j 8 --allow-private -f sarif -o findings.sarif
 
 # Local read-only certificate & SSH key scan (engages Linux Landlock network block when no -t is set)
 sentinel scan -l /etc/ssh -l /etc/ssl/certs -f json -o local.json
@@ -46,7 +46,7 @@ sentinel scan -t example.com:443 -m audit --fail-on high -f json -o gated.json
 - **Incomplete or Stubbed TLS 1.3 Chains (`cert_status`):** Inspect `target_outcomes[].tls_probes[].cert_status`:
   - `"Complete"`: Full certificate chain parsed.
   - `{"Incomplete": {"reason": "..."}}`: Handshake hit `--timeout-ms` or `MAX_HANDSHAKE_BYTES` (`128 KiB`) mid-`Certificate`. Report as truncated, not "no certificate".
-  - `{"StubPending": {"reason": "..."}}`: Server used `HelloRetryRequest`, [RFC 8879](https://www.rfc-editor.org/rfc/rfc8879.html) `CompressedCertificate`, or `0x1304` CCM. Protocol, cipher, and `X25519MLKEM768` group fields remain valid; certificate chain was not decrypted.
+  - `{"StubPending": {"reason": "..."}}`: Server used [RFC 8879](https://www.rfc-editor.org/rfc/rfc8879.html) `CompressedCertificate`, `secp384r1`, or `0x1304` CCM (`HelloRetryRequest` with `secp256r1` / `X25519` / `X25519MLKEM768` is decrypted natively on a single TCP connection). Protocol, cipher, and group fields remain valid; certificate chain was not decrypted.
   - `"NotPresented"`: Server finished handshake framing with an empty certificate list.
 - **Multi-Address Targets (`answered_addr`):** When a hostname resolves to multiple IPs (such as `AAAA` + `A`), `sentinel` probes the **first reachable address** within `TargetBudget`, preserves the hostname for TLS SNI, and records the answering `ip:port` in `answered_addr`. Pass explicit `ip:port` targets to audit every replica behind DNS round-robin.
 - **Loopback & Cloud Metadata:** `127.0.0.0/8`, `::1`, `169.254.0.0/16` (cloud IMDS), multicast, and IPv4-mapped IPv6 equivalents are blocked in **all** modes, even with `--allow-private`.
@@ -60,8 +60,8 @@ sentinel scan -t example.com:443 -m audit --fail-on high -f json -o gated.json
 
 | Crate | Path | Constraints & Role |
 |-------|------|--------------------|
-| `sentinel-verified` | `crates/sentinel-verified` | `#![no_std]` + `alloc` pure Sans-I/O core verified by [Kani](https://github.com/model-checking/kani). Linear permits (`SafeSocketAddr`, `ConnectionPermit`, `ProbeSlot`, `TargetBudget`), `ip_filter`, `rate_limiter`, `tls_wire`, `ssh_wire`. Zero OS/network crates. |
-| `sentinel-core` | `crates/sentinel-core` | Pure-Rust [RustCrypto](https://github.com/RustCrypto) TLS 1.3 `X25519MLKEM768` ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)) & [`x25519-dalek`](https://github.com/dalek-cryptography/curve25519-dalek) handshake decryptor, [`x509-parser`](https://github.com/rusticata/x509-parser) / PKCS#1 / PKCS#8 / SEC1 key sizing, weak cipher catalog, and [OpenSSH](https://www.openssh.com/) `KEXINIT` parser. |
+| `sentinel-verified` | `crates/sentinel-verified` | `#![no_std]` + `alloc` pure Sans-I/O core verified by [Kani](https://github.com/model-checking/kani) (13 harnesses). Linear permits (`SafeSocketAddr`, `ConnectionPermit`, `ProbeSlot`, `TargetBudget`), `cidr`, `ip_filter`, `rate_limiter`, `tls_wire`, `ssh_wire`. Zero OS/network crates. |
+| `sentinel-core` | `crates/sentinel-core` | Pure-Rust [RustCrypto](https://github.com/RustCrypto) TLS 1.3 `X25519MLKEM768` ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)), [`p256`](https://github.com/RustCrypto/elliptic-curves) (`secp256r1` + single-connection `HelloRetryRequest`), & [`x25519-dalek`](https://github.com/dalek-cryptography/curve25519-dalek) handshake decryptor, [`x509-parser`](https://github.com/rusticata/x509-parser) / PKCS#1 / PKCS#8 / SEC1 key sizing, weak cipher catalog, and [OpenSSH](https://www.openssh.com/) `KEXINIT` parser. |
 | `sentinel-rules` | `crates/sentinel-rules` | Embedded databases (`data/algorithms.json`, `compliance.json`, `breadcrumbs.json`) separating [NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/ipd) (Level 3) from [NSA CNSA 2.0](https://www.nsa.gov/Cybersecurity/Post-Quantum-Cybersecurity-Resources/) (Level 5), context-specific remediation (`X509Certificate` vs `SshHostOrAuthorizedKey` vs `SshKnownHosts` vs `PrivateKeyFile`), and per-`(target, sha256_fingerprint)` cert deduplication. |
 | `sentinel-scanner` | `crates/sentinel-scanner` | Imperative shell: `net_shell.rs` (sole production module allowed `TcpStream`), `engine.rs` (refused vs timeout `<= 2` vs protocol-rejection state machine + dual-stack fallback), and `local_fs.rs` (`O_NOFOLLOW` / Windows reparse-point guards + `Zeroizing<Vec<u8>>`). |
 | `sentinel-output` | `crates/sentinel-output` | [OWASP CycloneDX 1.6 CBOM](https://github.com/CycloneDX/specification), [OASIS SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html), JSON, CSP-locked offline HTML, and terminal serializers. |
