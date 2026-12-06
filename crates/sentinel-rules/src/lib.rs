@@ -822,6 +822,7 @@ mod tests {
             dhe_prime_bits: None,
             expected_sni: Some("wrong.example".to_string()),
             is_pqc_hybrid_kex: false,
+            pqc_kex_mode: sentinel_core::cipher_catalog::PqcKexMode::None,
             cert_status: CertCollectionStatus::Complete,
             certificates: vec![leaf_cert.clone(), inter_expired_ca, root_ca.clone()],
             tls13_cert_stub_note: None,

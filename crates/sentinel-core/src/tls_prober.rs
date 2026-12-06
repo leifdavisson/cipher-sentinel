@@ -6,14 +6,19 @@ use sentinel_verified::tls_wire::{
     build_client_hello_record, client_hello_handshake_slice, parse_certificate_message_der_list,
     parse_server_hello_body, parse_tls12_server_key_exchange, split_handshake_messages,
     ClientHelloSpec, KeyShareOffer, ParsedTls12ServerKeyExchange, TlsRecord, WireError,
-    GROUP_SECP256R1, GROUP_SECP384R1, GROUP_X25519, GROUP_X25519_MLKEM768,
+    GROUP_MLKEM1024, GROUP_MLKEM512, GROUP_MLKEM768, GROUP_SECP256R1, GROUP_SECP256R1_MLKEM768,
+    GROUP_SECP384R1, GROUP_SECP384R1_MLKEM1024, GROUP_X25519, GROUP_X25519_MLKEM768, SIG_MLDSA44,
+    SIG_MLDSA65, SIG_MLDSA87, SIG_SLHDSA_SHA2_128F, SIG_SLHDSA_SHA2_128S, SIG_SLHDSA_SHA2_192F,
+    SIG_SLHDSA_SHA2_192S, SIG_SLHDSA_SHA2_256F, SIG_SLHDSA_SHA2_256S, SIG_SLHDSA_SHAKE_128F,
+    SIG_SLHDSA_SHAKE_128S, SIG_SLHDSA_SHAKE_192F, SIG_SLHDSA_SHAKE_192S, SIG_SLHDSA_SHAKE_256F,
+    SIG_SLHDSA_SHAKE_256S,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::cert_inspector::{inspect_der_certificate_in_chain, PublicKeyInventory};
 use crate::cipher_catalog::{
-    format_named_group, format_tls_version, is_pqc_kex_group, lookup_cipher, CipherInfo,
-    ExtensiveProbeGroup,
+    describe_named_group, format_named_group, format_tls_version, is_pqc_kex_group, lookup_cipher,
+    CipherInfo, ExtensiveProbeGroup, PqcKexMode,
 };
 use crate::tls13_decrypt::{
     try_decrypt_tls13_certificates_with_transcript, EphemeralClientKeys, Tls13CertOutcome,
@@ -46,7 +51,11 @@ pub struct TlsProbeSummary {
     pub dhe_prime_bits: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_sni: Option<String>,
+    /// True whenever the negotiated key-exchange group resists a quantum attacker (either an
+    /// RFC 10024 PQ/T hybrid combiner or standalone FIPS 203 ML-KEM; see [`Self::pqc_kex_mode`]).
     pub is_pqc_hybrid_kex: bool,
+    #[serde(default)]
+    pub pqc_kex_mode: PqcKexMode,
     pub cert_status: CertCollectionStatus,
     pub certificates: Vec<PublicKeyInventory>,
     pub tls13_cert_stub_note: Option<String>,
@@ -80,37 +89,65 @@ const DEFAULT_DUAL_CIPHERS: &[u16] = &[
     0xC013, 0xC014, 0x009E, 0x009F, 0x0033, 0x0039, 0x009C, 0x009D, 0x002F, 0x0035, 0x000A,
 ];
 
-/// `supported_groups` of the primary probe's ClientHello1 AND of its HelloRetryRequest
-/// ClientHello2 (RFC 8446 §4.1.2 forbids changing it between the two).
-///
-/// Key shares are sent only for X25519MLKEM768, X25519 and secp256r1. The remaining groups are
-/// advertised without key shares: a server that supports only those answers with a
-/// HelloRetryRequest naming the group, which is enough to inventory its PQC posture.
-const PRIMARY_SUPPORTED_GROUPS: &[u16] = &[
-    GROUP_X25519_MLKEM768,
-    GROUP_X25519,
-    GROUP_SECP256R1,
-    GROUP_SECP384R1,
-    0x11EB, // SecP256r1MLKEM768 (RFC 10024)
-    0x11ED, // SecP384r1MLKEM1024 (RFC 10024)
-    0x0201, // MLKEM768 (draft-ietf-tls-mlkem)
-    0x0202, // MLKEM1024 (draft-ietf-tls-mlkem)
-];
-
-const DEFAULT_SIG_ALGS: &[u16] = &[
+/// Classical signature schemes offered on TLS ≤ 1.2 probes (`audit` and `extensive` sweeps).
+const TLS12_SIG_ALGS: &[u16] = &[
     0x0403, // ecdsa_secp256r1_sha256
     0x0503, // ecdsa_secp384r1_sha384
+    0x0603, // ecdsa_secp521r1_sha512
     0x0807, // ed25519
+    0x0808, // ed448
     0x0804, // rsa_pss_rsae_sha256
     0x0805, // rsa_pss_rsae_sha384
     0x0806, // rsa_pss_rsae_sha512
     0x0401, // rsa_pkcs1_sha256
     0x0201, // rsa_pkcs1_sha1
-    // PQC certificate authentication (draft-ietf-tls-mldsa): offered so ML-DSA-only servers
-    // complete the handshake and their certificate can be inventoried (CertificateVerify is not checked).
-    0x0905, // mldsa65
-    0x0904, // mldsa44
-    0x0906, // mldsa87
+];
+
+/// Signature schemes offered on the primary dual TLS 1.3/1.2 probe (shared across `ClientHello1`
+/// and `ClientHello2` per RFC 8446 §4.1.2), adding FIPS 204 ML-DSA (`draft-ietf-tls-mldsa`) and
+/// FIPS 205 SLH-DSA (`draft-reddy-tls-slhdsa`) so PQC-only TLS 1.3 servers complete the handshake.
+const PRIMARY_TLS13_SIG_ALGS: &[u16] = &[
+    0x0403, // ecdsa_secp256r1_sha256
+    0x0503, // ecdsa_secp384r1_sha384
+    0x0603, // ecdsa_secp521r1_sha512
+    0x0807, // ed25519
+    0x0808, // ed448
+    0x0804, // rsa_pss_rsae_sha256
+    0x0805, // rsa_pss_rsae_sha384
+    0x0806, // rsa_pss_rsae_sha512
+    0x0401, // rsa_pkcs1_sha256
+    0x0201, // rsa_pkcs1_sha1
+    SIG_MLDSA65,
+    SIG_MLDSA44,
+    SIG_MLDSA87,
+    SIG_SLHDSA_SHA2_128S,
+    SIG_SLHDSA_SHA2_128F,
+    SIG_SLHDSA_SHA2_192S,
+    SIG_SLHDSA_SHA2_192F,
+    SIG_SLHDSA_SHA2_256S,
+    SIG_SLHDSA_SHA2_256F,
+    SIG_SLHDSA_SHAKE_128S,
+    SIG_SLHDSA_SHAKE_128F,
+    SIG_SLHDSA_SHAKE_192S,
+    SIG_SLHDSA_SHAKE_192F,
+    SIG_SLHDSA_SHAKE_256S,
+    SIG_SLHDSA_SHAKE_256F,
+];
+
+/// Supported groups advertised identically in `ClientHello1` and `ClientHello2` (RFC 8446 §4.1.2).
+/// `ClientHello1` sends key shares only for `X25519MLKEM768` and `X25519`; if a server requires
+/// any other group in this list, it issues a single-connection `HelloRetryRequest` and receives
+/// the corresponding key share in `ClientHello2` for full certificate chain decryption.
+const PRIMARY_SUPPORTED_GROUPS: &[u16] = &[
+    GROUP_X25519_MLKEM768,
+    GROUP_SECP256R1_MLKEM768,
+    GROUP_SECP384R1_MLKEM1024,
+    GROUP_MLKEM768,
+    GROUP_MLKEM1024,
+    GROUP_MLKEM512,
+    GROUP_X25519,
+    GROUP_SECP256R1,
+    GROUP_SECP384R1,
 ];
 
 impl PreparedTlsProbe {
@@ -142,7 +179,7 @@ impl PreparedTlsProbe {
             sni,
             supported_versions: &[0x0304, 0x0303, 0x0302, 0x0301],
             supported_groups: PRIMARY_SUPPORTED_GROUPS,
-            signature_algorithms: DEFAULT_SIG_ALGS,
+            signature_algorithms: PRIMARY_TLS13_SIG_ALGS,
             key_shares: &key_shares,
             cookie: None,
         };
@@ -181,7 +218,7 @@ impl PreparedTlsProbe {
             &[]
         };
         let sigs: &[u16] = if group.client_version == 0x0303 {
-            DEFAULT_SIG_ALGS
+            TLS12_SIG_ALGS
         } else {
             &[]
         };
@@ -221,8 +258,9 @@ impl PreparedTlsProbe {
     }
 
     /// Pure Sans-I/O check: if the server's first `ServerHello` in `records` is an RFC 8446 §4.1.4
-    /// `HelloRetryRequest` requesting a supported key-share group (`secp256r1`, `X25519`, or `X25519MLKEM768`),
-    /// builds a compliant `ClientHello2` record echoing `session_id` and any `cookie` (`0x002C`).
+    /// `HelloRetryRequest` requesting a supported key-share group, builds an RFC 8446 §4.1.2-compliant
+    /// `ClientHello2` record carrying identical `supported_groups`/`signature_algorithms`, echoing
+    /// `session_id` and any `cookie` (`0x002C`), and attaching the requested group's `key_share`.
     pub fn build_hrr_client_hello2(&self, records: &[TlsRecord]) -> Option<Vec<u8>> {
         let keys = self.ephemeral_keys.as_ref()?;
         let mut cleartext = Vec::new();
@@ -238,16 +276,11 @@ impl PreparedTlsProbe {
             return None;
         }
         let selected_group = sh.key_share_group?;
-        let share_bytes: &[u8] = match selected_group {
-            GROUP_SECP256R1 => &keys.p256_public_sec1,
-            GROUP_X25519 => &keys.x25519_public,
-            GROUP_X25519_MLKEM768 => &keys.x25519_mlkem768_share,
-            _ => return None,
-        };
+        let share_vec = keys.client_key_share_for_group(selected_group)?;
 
         let key_shares = [KeyShareOffer {
             group: selected_group,
-            key_exchange: share_bytes,
+            key_exchange: &share_vec,
         }];
         let spec = ClientHelloSpec {
             record_legacy_version: 0x0303,
@@ -257,10 +290,9 @@ impl PreparedTlsProbe {
             cipher_suites: DEFAULT_DUAL_CIPHERS,
             sni: self.expected_sni.as_deref(),
             supported_versions: &[0x0304, 0x0303, 0x0302, 0x0301],
-            // RFC 8446 §4.1.2: ClientHello2 repeats ClientHello1 except key_share (and cookie,
-            // padding, early_data, pre_shared_key), so the group list must be identical.
+            // RFC 8446 §4.1.2: ClientHello2 repeats ClientHello1 except key_share (and cookie).
             supported_groups: PRIMARY_SUPPORTED_GROUPS,
-            signature_algorithms: DEFAULT_SIG_ALGS,
+            signature_algorithms: PRIMARY_TLS13_SIG_ALGS,
             key_shares: &key_shares,
             cookie: sh.hrr_cookie.as_deref(),
         };
@@ -334,27 +366,30 @@ impl PreparedTlsProbe {
     ) -> Result<TlsProbeSummary, TlsProberError> {
         let mut cleartext_hs_bytes = Vec::new();
         let mut post_sh_records = Vec::new();
-        let mut seen_server_hello = false;
+        let mut sh_count = 0usize;
+        let mut post_hrr_cleartext_alert: Option<(u8, u8)> = None;
 
         for rec in records {
             match rec.content_type {
                 0x15 => {
-                    if !seen_server_hello && rec.payload.len() >= 2 {
-                        return Err(TlsProberError::ServerAlert(rec.payload[0], rec.payload[1]));
-                    }
-                }
-                0x16 if !seen_server_hello => {
-                    cleartext_hs_bytes.extend_from_slice(&rec.payload);
-                    let msgs = split_handshake_messages(&cleartext_hs_bytes)
-                        .map_err(TlsProberError::Wire)?;
-                    if msgs.iter().any(|(t, _, _)| *t == 0x02) {
-                        seen_server_hello = true;
+                    if rec.payload.len() >= 2 {
+                        if sh_count == 0 {
+                            return Err(TlsProberError::ServerAlert(
+                                rec.payload[0],
+                                rec.payload[1],
+                            ));
+                        } else if sh_count == 1 && ch2_record.is_some() {
+                            post_hrr_cleartext_alert = Some((rec.payload[0], rec.payload[1]));
+                        }
                     }
                 }
                 0x16 => {
                     cleartext_hs_bytes.extend_from_slice(&rec.payload);
+                    let msgs = split_handshake_messages(&cleartext_hs_bytes)
+                        .map_err(TlsProberError::Wire)?;
+                    sh_count = msgs.iter().filter(|(t, _, _)| *t == 0x02).count();
                 }
-                0x14 | 0x17 if seen_server_hello => {
+                0x14 | 0x17 if sh_count >= 1 => {
                     post_sh_records.push(rec.clone());
                 }
                 _ => {}
@@ -383,12 +418,17 @@ impl PreparedTlsProbe {
             if let Some(&(_, sh2_body, sh2_full_hs)) = sh_frames.get(1) {
                 let sh2 = parse_server_hello_body(sh2_body).map_err(TlsProberError::Wire)?;
                 (sh2, sh2_full_hs, Some(first_sh_full_hs))
+            } else if let Some((lvl, desc)) = post_hrr_cleartext_alert {
+                return Err(TlsProberError::ServerAlert(lvl, desc));
             } else {
                 let cipher = lookup_cipher(first_sh.cipher_suite);
                 let negotiated_group = first_sh
                     .key_share_group
                     .map(format_named_group)
                     .map(String::from);
+                let pqc_kex_mode = first_sh
+                    .key_share_group
+                    .map_or(PqcKexMode::None, |g| describe_named_group(g).pqc_mode);
                 let base = "INCOMPLETE: awaiting ServerHello2 after HelloRetryRequest";
                 let reason = match transport_truncation {
                     Some(lim) => format!("{base} ({lim})"),
@@ -404,6 +444,7 @@ impl PreparedTlsProbe {
                     dhe_prime_bits: None,
                     expected_sni: self.expected_sni.clone(),
                     is_pqc_hybrid_kex: first_sh.key_share_group.is_some_and(is_pqc_kex_group),
+                    pqc_kex_mode,
                     cert_status: CertCollectionStatus::Incomplete {
                         reason: reason.clone(),
                     },
@@ -420,6 +461,9 @@ impl PreparedTlsProbe {
         let mut negotiated_group = sh.key_share_group.map(format_named_group).map(String::from);
         let mut dhe_prime_bits = None;
         let is_pqc_hybrid_kex = sh.key_share_group.is_some_and(is_pqc_kex_group);
+        let pqc_kex_mode = sh
+            .key_share_group
+            .map_or(PqcKexMode::None, |g| describe_named_group(g).pqc_mode);
 
         let mut certificates = Vec::new();
         let mut tls13_cert_stub_note = None;
@@ -552,6 +596,7 @@ impl PreparedTlsProbe {
             dhe_prime_bits,
             expected_sni: self.expected_sni.clone(),
             is_pqc_hybrid_kex,
+            pqc_kex_mode,
             cert_status,
             certificates,
             tls13_cert_stub_note,
@@ -569,15 +614,6 @@ mod pqc_offer_tests {
 
     fn be(codes: &[u16]) -> Vec<u8> {
         codes.iter().flat_map(|c| c.to_be_bytes()).collect()
-    }
-
-    #[test]
-    fn primary_probe_offers_every_rfc10024_hybrid_and_pure_mlkem_group() {
-        let probe = PreparedTlsProbe::new_primary_pqc_probe(Some("example.test")).unwrap();
-        let groups = be(&[
-            0x11EC, 0x001D, 0x0017, 0x0018, 0x11EB, 0x11ED, 0x0201, 0x0202,
-        ]);
-        assert!(contains(&probe.client_hello_record, &groups));
     }
 
     /// `supported_groups` extension bytes: type `0x000a`, ext length, list length, groups.
@@ -621,10 +657,10 @@ mod pqc_offer_tests {
         let probe = PreparedTlsProbe::new_primary_pqc_probe(Some("example.test")).unwrap();
         let ext = supported_groups_ext(PRIMARY_SUPPORTED_GROUPS);
         assert!(contains(&probe.client_hello_record, &ext));
-        for group in [GROUP_SECP256R1, GROUP_X25519, GROUP_X25519_MLKEM768] {
+        for &group in PRIMARY_SUPPORTED_GROUPS {
             let ch2 = probe
                 .build_hrr_client_hello2(&[hrr_record(group)])
-                .expect("ClientHello2 for a group we hold a key for");
+                .expect("ClientHello2 for any advertised group");
             assert!(
                 contains(&ch2, &ext),
                 "ClientHello2 for group {group:#06x} changed supported_groups"
@@ -633,12 +669,78 @@ mod pqc_offer_tests {
     }
 
     #[test]
-    fn primary_probe_offers_mldsa_signature_schemes() {
+    fn primary_probe_and_hrr_client_hello2_share_groups_and_decrypt_all_pqc_hrr_shares() {
+        use crate::cipher_catalog::EXTENSIVE_PROBE_CATALOG;
+        use sentinel_verified::tls_wire::HELLO_RETRY_REQUEST_RANDOM;
         let probe = PreparedTlsProbe::new_primary_pqc_probe(Some("example.test")).unwrap();
+        let expected_groups = be(&[
+            0x11EC, 0x11EB, 0x11ED, 0x0201, 0x0202, 0x0200, 0x001D, 0x0017, 0x0018,
+        ]);
+        assert!(
+            contains(&probe.client_hello_record, &expected_groups),
+            "ClientHello1 must advertise all 9 PQC + classical NIST groups"
+        );
+        // Primary TLS 1.3 probe offers ML-DSA + all 12 SLH-DSA signature schemes contiguously
         assert!(contains(
             &probe.client_hello_record,
+            &be(&[
+                0x0905, 0x0904, 0x0906, 0x0911, 0x0912, 0x0913, 0x0914, 0x0915, 0x0916, 0x0917,
+                0x0918, 0x0919, 0x091A, 0x091B, 0x091C,
+            ])
+        ));
+
+        // TLS 1.2-only extensive probe MUST NOT advertise TLS 1.3-only ML-DSA / SLH-DSA schemes
+        let tls12_probe =
+            PreparedTlsProbe::new_cipher_group_probe(&EXTENSIVE_PROBE_CATALOG[0], None).unwrap();
+        assert!(!contains(
+            &tls12_probe.client_hello_record,
             &be(&[0x0905, 0x0904, 0x0906])
         ));
+
+        // Every HRR group must build a compliant ClientHello2 carrying the exact same supported_groups
+        // and the exact RFC 10024 / FIPS 203 / SEC1 key_share payload!
+        for (group, expected_share_len) in [
+            (0x11EB_u16, 65 + 1184), // SecP256r1MLKEM768
+            (0x11ED_u16, 97 + 1568), // SecP384r1MLKEM1024
+            (0x0200_u16, 800),       // MLKEM512
+            (0x0201_u16, 1184),      // MLKEM768
+            (0x0202_u16, 1568),      // MLKEM1024
+            (0x0018_u16, 97),        // secp384r1
+            (0x0017_u16, 65),        // secp256r1
+        ] {
+            let mut hrr_exts = vec![0x00, 0x2B, 0x00, 0x02, 0x03, 0x04, 0x00, 0x33, 0x00, 0x02];
+            hrr_exts.extend_from_slice(&group.to_be_bytes());
+            let mut hrr_body = vec![0x03, 0x03];
+            hrr_body.extend_from_slice(&HELLO_RETRY_REQUEST_RANDOM);
+            hrr_body.push(0x00);
+            hrr_body.extend_from_slice(&0x1301_u16.to_be_bytes());
+            hrr_body.push(0x00);
+            hrr_body.extend_from_slice(&(hrr_exts.len() as u16).to_be_bytes());
+            hrr_body.extend_from_slice(&hrr_exts);
+
+            let mut hrr_hs = vec![0x02, 0x00, 0x00, hrr_body.len() as u8];
+            hrr_hs.extend_from_slice(&hrr_body);
+            let hrr_rec = TlsRecord {
+                content_type: 0x16,
+                legacy_version: 0x0303,
+                payload: hrr_hs,
+            };
+
+            let ch2 = probe
+                .build_hrr_client_hello2(&[hrr_rec])
+                .unwrap_or_else(|| panic!("build_hrr_client_hello2 failed for group {group:#06x}"));
+            assert!(
+                contains(&ch2, &expected_groups),
+                "ClientHello2 for group {group:#06x} mutated supported_groups (RFC 8446 §4.1.2 violation)"
+            );
+            let mut share_hdr = Vec::with_capacity(4);
+            share_hdr.extend_from_slice(&group.to_be_bytes());
+            share_hdr.extend_from_slice(&(expected_share_len as u16).to_be_bytes());
+            assert!(
+                contains(&ch2, &share_hdr),
+                "ClientHello2 missing expected {expected_share_len}B key_share header for {group:#06x}"
+            );
+        }
     }
 
     #[test]
