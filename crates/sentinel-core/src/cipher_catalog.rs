@@ -196,6 +196,11 @@ pub fn format_named_group(group: u16) -> &'static str {
         0x0017 => "secp256r1",
         0x0018 => "secp384r1",
         0x0019 => "secp521r1",
+        0x0015 => "secp224r1",
+        0x0013 => "secp192r1",
+        0x0100 => "ffdhe2048",
+        0x0101 => "ffdhe3072",
+        0x0102 => "ffdhe4096",
         _ => "UnknownGroup",
     }
 }
@@ -260,5 +265,11 @@ pub const EXTENSIVE_PROBE_CATALOG: &[ExtensiveProbeGroup] = &[
         ciphers: &[
             0xC013, 0xC014, 0xC009, 0xC00A, 0xC027, 0xC028, 0x0033, 0x0039,
         ],
+    },
+    ExtensiveProbeGroup {
+        label: "TLS 1.2 Ephemeral FFDHE Key Exchange (Logjam / Prime Size Check)",
+        client_version: 0x0303,
+        supported_versions: &[0x0303],
+        ciphers: &[0x009E, 0x009F, 0x0033, 0x0039],
     },
 ];

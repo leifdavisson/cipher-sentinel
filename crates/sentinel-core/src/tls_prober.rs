@@ -4,12 +4,13 @@
 use rand::RngCore;
 use sentinel_verified::tls_wire::{
     build_client_hello_record, client_hello_handshake_slice, parse_certificate_message_der_list,
-    parse_server_hello_body, split_handshake_messages, ClientHelloSpec, KeyShareOffer, TlsRecord,
-    WireError, GROUP_SECP256R1, GROUP_SECP384R1, GROUP_X25519, GROUP_X25519_MLKEM768,
+    parse_server_hello_body, parse_tls12_server_key_exchange, split_handshake_messages,
+    ClientHelloSpec, KeyShareOffer, ParsedTls12ServerKeyExchange, TlsRecord, WireError,
+    GROUP_SECP256R1, GROUP_SECP384R1, GROUP_X25519, GROUP_X25519_MLKEM768,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::cert_inspector::{inspect_der_certificate, PublicKeyInventory};
+use crate::cert_inspector::{inspect_der_certificate_in_chain, PublicKeyInventory};
 use crate::cipher_catalog::{
     format_named_group, format_tls_version, lookup_cipher, CipherInfo, ExtensiveProbeGroup,
 };
@@ -37,6 +38,10 @@ pub struct TlsProbeSummary {
     pub cipher: CipherInfo,
     pub negotiated_group: Option<String>,
     pub negotiated_group_code: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dhe_prime_bits: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sni: Option<String>,
     pub is_pqc_hybrid_kex: bool,
     pub cert_status: CertCollectionStatus,
     pub certificates: Vec<PublicKeyInventory>,
@@ -47,6 +52,7 @@ pub struct TlsProbeSummary {
 pub struct PreparedTlsProbe {
     pub label: String,
     pub client_hello_record: Vec<u8>,
+    pub expected_sni: Option<String>,
     ephemeral_keys: Option<EphemeralClientKeys>,
 }
 
@@ -122,6 +128,7 @@ impl PreparedTlsProbe {
         Ok(Self {
             label: "Primary TLS 1.3 (X25519MLKEM768) + TLS 1.2 Probe".to_string(),
             client_hello_record,
+            expected_sni: sni.map(String::from),
             ephemeral_keys: Some(keys),
         })
     }
@@ -175,6 +182,11 @@ impl PreparedTlsProbe {
         Ok(Self {
             label: group.label.to_string(),
             client_hello_record,
+            expected_sni: if group.client_version >= 0x0301 {
+                sni.map(String::from)
+            } else {
+                None
+            },
             ephemeral_keys: None,
         })
     }
@@ -186,10 +198,29 @@ impl PreparedTlsProbe {
         if records.iter().any(|r| r.content_type == 0x15) {
             return true;
         }
-        match self.parse_server_records_with_truncation(records, None) {
-            Ok(summary) => !matches!(summary.cert_status, CertCollectionStatus::Incomplete { .. }),
-            Err(_) => false,
+        let Ok(summary) = self.parse_server_records_with_truncation(records, None) else {
+            return false;
+        };
+        if matches!(summary.cert_status, CertCollectionStatus::Incomplete { .. }) {
+            return false;
         }
+        // On TLS <= 1.2 ECDHE/DHE suites, keep reading until ServerKeyExchange (12) or ServerHelloDone (14)
+        // arrives so `negotiated_group` / `dhe_prime_bits` are captured alongside `Certificate` (11).
+        if summary.negotiated_version_code < 0x0304
+            && (summary.cipher.iana_name.contains("_ECDHE_")
+                || summary.cipher.iana_name.contains("_DHE_"))
+        {
+            let mut cleartext = Vec::new();
+            for rec in records {
+                if rec.content_type == 0x16 {
+                    cleartext.extend_from_slice(&rec.payload);
+                }
+            }
+            if let Ok(msgs) = split_handshake_messages(&cleartext) {
+                return msgs.iter().any(|(t, _, _)| *t == 12 || *t == 14);
+            }
+        }
+        true
     }
 
     pub fn parse_server_records(
@@ -245,7 +276,9 @@ impl PreparedTlsProbe {
 
         let sh = parse_server_hello_body(sh_body).map_err(TlsProberError::Wire)?;
         let cipher = lookup_cipher(sh.cipher_suite);
-        let negotiated_group = sh.key_share_group.map(format_named_group).map(String::from);
+        let mut negotiated_group_code = sh.key_share_group;
+        let mut negotiated_group = sh.key_share_group.map(format_named_group).map(String::from);
+        let mut dhe_prime_bits = None;
         let is_pqc_hybrid_kex = matches!(sh.key_share_group, Some(0x11EB..=0x11ED));
 
         let mut certificates = Vec::new();
@@ -306,11 +339,31 @@ impl PreparedTlsProbe {
                 cert_status = CertCollectionStatus::StubPending { reason };
             }
         } else {
-            // TLS <= 1.2 path: Certificate message (11) is sent in cleartext
+            // TLS <= 1.2 path: Certificate (11) + optional ServerKeyExchange (12) are sent in cleartext
+            if let Some((_, ske_body, _)) = hs_msgs.iter().find(|(t, _, _)| *t == 12) {
+                if cipher.iana_name.contains("_ECDHE_") {
+                    if let Ok(ParsedTls12ServerKeyExchange::Ecdhe { named_curve }) =
+                        parse_tls12_server_key_exchange(ske_body, true)
+                    {
+                        negotiated_group_code = Some(named_curve);
+                        negotiated_group = Some(format_named_group(named_curve).to_string());
+                    }
+                } else if cipher.iana_name.contains("_DHE_") {
+                    if let Ok(ParsedTls12ServerKeyExchange::Dhe { prime_bits }) =
+                        parse_tls12_server_key_exchange(ske_body, false)
+                    {
+                        dhe_prime_bits = Some(prime_bits);
+                        negotiated_group = Some(format!("FFDHE-{prime_bits}"));
+                    }
+                }
+            }
+
             if let Some((_, cert_body, _)) = hs_msgs.iter().find(|(t, _, _)| *t == 11) {
                 if let Ok(ders) = parse_certificate_message_der_list(cert_body, false) {
-                    for der in &ders {
-                        if let Ok(info) = inspect_der_certificate(der) {
+                    for (chain_idx, der) in ders.iter().enumerate() {
+                        if let Ok(info) =
+                            inspect_der_certificate_in_chain(der, chain_idx, ders.len())
+                        {
                             certificates.push(info);
                         }
                     }
@@ -343,7 +396,9 @@ impl PreparedTlsProbe {
             negotiated_version: format_tls_version(sh.negotiated_version).to_string(),
             cipher,
             negotiated_group,
-            negotiated_group_code: sh.key_share_group,
+            negotiated_group_code,
+            dhe_prime_bits,
+            expected_sni: self.expected_sni.clone(),
             is_pqc_hybrid_kex,
             cert_status,
             certificates,

@@ -12,12 +12,24 @@ use zeroize::Zeroizing;
 
 /// Provenance of a discovered public key or private-key header so rules separate
 /// TLS X.509 certificate remediation from SSH host/user keys and `known_hosts` entries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KeyContextKind {
+    #[default]
     X509Certificate,
     SshHostOrAuthorizedKey,
     SshKnownHosts,
     PrivateKeyFile,
+}
+
+/// Role of an X.509 certificate within a TLS chain or local trust bundle so remediation rules
+/// never recommend leaf ACME (`certbot renew`) actions on upstream Intermediate or Root CAs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CertChainRole {
+    #[default]
+    NotApplicable,
+    Leaf,
+    IntermediateCa,
+    RootCa,
 }
 
 /// Public-key metadata extracted from an X.509 certificate, SSH public key, or private-key header.
@@ -25,18 +37,28 @@ pub enum KeyContextKind {
 /// Never stores raw private key bytes. When a key's bit size cannot be measured (for example,
 /// an encrypted PEM private key or malformed ASN.1 structure), `key_size_bits` remains `None`
 /// and `parse_note` records the exact reason—never inferring a default like `2048`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PublicKeyInventory {
     pub algorithm: String,
     pub key_size_bits: Option<u32>,
     pub context_kind: KeyContextKind,
+    #[serde(default)]
+    pub is_ca: bool,
+    #[serde(default)]
+    pub chain_role: CertChainRole,
     pub sha256_fingerprint: Option<String>,
     pub parse_note: Option<String>,
     pub signature_algorithm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub common_name: Option<String>,
     pub subject: Option<String>,
     pub issuer: Option<String>,
     pub not_before_rfc3339: Option<String>,
     pub not_after_rfc3339: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before_unix: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after_unix: Option<i64>,
     pub san_dns_names: Vec<String>,
 }
 
@@ -63,9 +85,18 @@ fn compute_unsigned_be_bits(raw_int: &[u8]) -> Option<u32> {
     Some(((trimmed.len() - 1) as u32) * 8 + (8 - trimmed[0].leading_zeros()))
 }
 
-/// Parses a single DER-encoded X.509 certificate and extracts its public-key algorithm, exact bit length,
-/// and SHA-256 certificate fingerprint.
+/// Parses a single DER-encoded X.509 certificate (standalone or local file).
 pub fn inspect_der_certificate(der: &[u8]) -> Result<PublicKeyInventory, InspectError> {
+    inspect_der_certificate_in_chain(der, 0, 1)
+}
+
+/// Parses a DER-encoded X.509 certificate with its `chain_index` (`0` = server leaf on TLS)
+/// and `chain_len` to classify `Leaf` vs `IntermediateCa` vs `RootCa`.
+pub fn inspect_der_certificate_in_chain(
+    der: &[u8],
+    chain_index: usize,
+    _chain_len: usize,
+) -> Result<PublicKeyInventory, InspectError> {
     let (_, cert) =
         X509Certificate::from_der(der).map_err(|e| InspectError::X509Parse(e.to_string()))?;
 
@@ -138,26 +169,85 @@ pub fn inspect_der_certificate(der: &[u8]) -> Result<PublicKeyInventory, Inspect
         }
     }
 
-    let not_before_rfc3339 =
-        DateTime::<Utc>::from_timestamp(cert.validity().not_before.timestamp(), 0)
-            .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true));
-    let not_after_rfc3339 =
-        DateTime::<Utc>::from_timestamp(cert.validity().not_after.timestamp(), 0)
-            .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true));
+    let not_before_ts = cert.validity().not_before.timestamp();
+    let not_after_ts = cert.validity().not_after.timestamp();
+    let not_before_rfc3339 = DateTime::<Utc>::from_timestamp(not_before_ts, 0)
+        .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true));
+    let not_after_rfc3339 = DateTime::<Utc>::from_timestamp(not_after_ts, 0)
+        .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true));
+
+    let is_ca = cert.is_ca();
+    let subject_str = cert.subject().to_string();
+    let issuer_str = cert.issuer().to_string();
+    let common_name = cert
+        .subject()
+        .iter_common_name()
+        .next()
+        .and_then(|cn| cn.as_str().ok())
+        .map(String::from);
+
+    let chain_role = if is_ca || chain_index > 0 {
+        if subject_str == issuer_str {
+            CertChainRole::RootCa
+        } else {
+            CertChainRole::IntermediateCa
+        }
+    } else {
+        CertChainRole::Leaf
+    };
 
     Ok(PublicKeyInventory {
         algorithm,
         key_size_bits,
         context_kind: KeyContextKind::X509Certificate,
+        is_ca,
+        chain_role,
         sha256_fingerprint: Some(fingerprint),
         parse_note,
         signature_algorithm,
-        subject: Some(cert.subject().to_string()),
-        issuer: Some(cert.issuer().to_string()),
+        common_name,
+        subject: Some(subject_str),
+        issuer: Some(issuer_str),
         not_before_rfc3339,
         not_after_rfc3339,
+        not_before_unix: Some(not_before_ts),
+        not_after_unix: Some(not_after_ts),
         san_dns_names,
     })
+}
+
+/// Checks RFC 6125 DNS identity matching (`SAN` DNS names, or fallback `CN` when SAN is absent),
+/// supporting exact ASCII case-insensitive matches and single-label leftmost wildcards (`*.example.com`).
+pub fn hostname_matches_cert(hostname: &str, cert: &PublicKeyInventory) -> bool {
+    let host = hostname.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+
+    let matches_pattern = |pat: &str| -> bool {
+        let p = pat.trim().trim_end_matches('.').to_ascii_lowercase();
+        if p == host {
+            return true;
+        }
+        if let Some(suffix) = p.strip_prefix("*.") {
+            // Must have at least two labels in suffix (`example.com`) and match exactly ONE leftmost label
+            if suffix.contains('.') && host.len() > suffix.len() + 1 && host.ends_with(suffix) {
+                let prefix = &host[..host.len() - suffix.len()];
+                if let Some(label) = prefix.strip_suffix('.') {
+                    return !label.is_empty() && !label.contains('.');
+                }
+            }
+        }
+        false
+    };
+
+    if !cert.san_dns_names.is_empty() {
+        cert.san_dns_names.iter().any(|san| matches_pattern(san))
+    } else if let Some(cn) = &cert.common_name {
+        matches_pattern(cn)
+    } else {
+        false
+    }
 }
 
 /// Parses PEM-encoded X.509 certificate(s) from bytes.
@@ -247,12 +337,8 @@ pub fn inspect_openssh_public_key_line_with_context(
         context_kind,
         sha256_fingerprint: Some(fp),
         parse_note,
-        signature_algorithm: None,
         subject: comment,
-        issuer: None,
-        not_before_rfc3339: None,
-        not_after_rfc3339: None,
-        san_dns_names: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -271,14 +357,8 @@ pub fn inspect_private_key_header_zeroized(
                     algorithm: "RSA".to_string(),
                     key_size_bits: Some(bits),
                     context_kind: KeyContextKind::PrivateKeyFile,
-                    sha256_fingerprint: None,
-                    parse_note: None,
-                    signature_algorithm: None,
                     subject: Some("DER PKCS#1 RSA Private Key".to_string()),
-                    issuer: None,
-                    not_before_rfc3339: None,
-                    not_after_rfc3339: None,
-                    san_dns_names: Vec::new(),
+                    ..Default::default()
                 }),
                 Err(_) => None,
             };
@@ -327,14 +407,8 @@ pub fn inspect_private_key_header_zeroized(
                         algorithm: "RSA".to_string(),
                         key_size_bits: Some(bits),
                         context_kind: KeyContextKind::PrivateKeyFile,
-                        sha256_fingerprint: None,
-                        parse_note: None,
-                        signature_algorithm: None,
                         subject: Some("PEM PKCS#1 RSA Private Key (modulus measured)".to_string()),
-                        issuer: None,
-                        not_before_rfc3339: None,
-                        not_after_rfc3339: None,
-                        san_dns_names: Vec::new(),
+                        ..Default::default()
                     },
                     Err(reason) => unknown_private_key(
                         "RSA",
@@ -378,14 +452,9 @@ fn unknown_private_key(algorithm: &str, reason: &str) -> PublicKeyInventory {
         algorithm: algorithm.to_string(),
         key_size_bits: None,
         context_kind: KeyContextKind::PrivateKeyFile,
-        sha256_fingerprint: None,
         parse_note: Some(reason.to_string()),
-        signature_algorithm: None,
         subject: Some("Unmeasured Private Key".to_string()),
-        issuer: None,
-        not_before_rfc3339: None,
-        not_after_rfc3339: None,
-        san_dns_names: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -509,14 +578,8 @@ fn parse_pkcs8_unencrypted_private_key(der: &[u8]) -> PublicKeyInventory {
                 algorithm: "RSA".to_string(),
                 key_size_bits: Some(bits),
                 context_kind: KeyContextKind::PrivateKeyFile,
-                sha256_fingerprint: None,
-                parse_note: None,
-                signature_algorithm: None,
                 subject: Some("PEM PKCS#8 RSA Private Key (modulus measured)".to_string()),
-                issuer: None,
-                not_before_rfc3339: None,
-                not_after_rfc3339: None,
-                san_dns_names: Vec::new(),
+                ..Default::default()
             });
         }
         // Ed25519 OID: 1.3.101.112 -> 2B 65 70
@@ -525,14 +588,8 @@ fn parse_pkcs8_unencrypted_private_key(der: &[u8]) -> PublicKeyInventory {
                 algorithm: "Ed25519".to_string(),
                 key_size_bits: Some(256),
                 context_kind: KeyContextKind::PrivateKeyFile,
-                sha256_fingerprint: None,
-                parse_note: None,
-                signature_algorithm: None,
                 subject: Some("PEM PKCS#8 Ed25519 Private Key".to_string()),
-                issuer: None,
-                not_before_rfc3339: None,
-                not_after_rfc3339: None,
-                san_dns_names: Vec::new(),
+                ..Default::default()
             });
         }
         // id-ecPublicKey OID: 1.2.840.10045.2.1 -> 2A 86 48 CE 3D 02 01
@@ -548,18 +605,13 @@ fn parse_pkcs8_unencrypted_private_key(der: &[u8]) -> PublicKeyInventory {
                     algorithm: name.to_string(),
                     key_size_bits: bits,
                     context_kind: KeyContextKind::PrivateKeyFile,
-                    sha256_fingerprint: None,
                     parse_note: if bits.is_none() {
                         Some("Unrecognized EC curve OID in PKCS#8 header".to_string())
                     } else {
                         None
                     },
-                    signature_algorithm: None,
                     subject: Some("PEM PKCS#8 EC Private Key".to_string()),
-                    issuer: None,
-                    not_before_rfc3339: None,
-                    not_after_rfc3339: None,
-                    san_dns_names: Vec::new(),
+                    ..Default::default()
                 });
             }
         }
@@ -608,18 +660,13 @@ fn parse_sec1_ec_private_key(der: &[u8]) -> PublicKeyInventory {
                         algorithm: name.to_string(),
                         key_size_bits: bits,
                         context_kind: KeyContextKind::PrivateKeyFile,
-                        sha256_fingerprint: None,
                         parse_note: if bits.is_none() {
                             Some("Unrecognized EC curve OID in SEC1 header".to_string())
                         } else {
                             None
                         },
-                        signature_algorithm: None,
                         subject: Some("PEM SEC1 EC Private Key".to_string()),
-                        issuer: None,
-                        not_before_rfc3339: None,
-                        not_after_rfc3339: None,
-                        san_dns_names: Vec::new(),
+                        ..Default::default()
                     });
                 }
             }
@@ -636,7 +683,6 @@ fn parse_sec1_ec_private_key(der: &[u8]) -> PublicKeyInventory {
             algorithm: name.to_string(),
             key_size_bits: bits,
             context_kind: KeyContextKind::PrivateKeyFile,
-            sha256_fingerprint: None,
             parse_note: if bits.is_none() {
                 Some(
                     "SEC1 EC private key omits namedCurve OID and has non-standard scalar length"
@@ -645,12 +691,8 @@ fn parse_sec1_ec_private_key(der: &[u8]) -> PublicKeyInventory {
             } else {
                 None
             },
-            signature_algorithm: None,
             subject: Some("PEM SEC1 EC Private Key".to_string()),
-            issuer: None,
-            not_before_rfc3339: None,
-            not_after_rfc3339: None,
-            san_dns_names: Vec::new(),
+            ..Default::default()
         })
     })();
 
@@ -706,12 +748,8 @@ fn parse_openssh_privkey_public_section(decoded: &[u8]) -> Option<PublicKeyInven
         context_kind: KeyContextKind::SshHostOrAuthorizedKey,
         sha256_fingerprint: Some(fp),
         parse_note: note,
-        signature_algorithm: None,
         subject: Some("OpenSSH Private Key (public header)".to_string()),
-        issuer: None,
-        not_before_rfc3339: None,
-        not_after_rfc3339: None,
-        san_dns_names: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -743,57 +781,53 @@ fn read_ssh_bytes<'a>(buf: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn encode_der_len(len: usize) -> Vec<u8> {
-        if len < 128 {
-            vec![len as u8]
-        } else if len <= 0xFF {
-            vec![0x81, len as u8]
-        } else {
-            vec![0x82, ((len >> 8) & 0xFF) as u8, (len & 0xFF) as u8]
-        }
-    }
-
-    fn encode_der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
-        let mut v = vec![tag];
-        v.extend_from_slice(&encode_der_len(body.len()));
-        v.extend_from_slice(body);
-        v
-    }
-
-    /// Synthesizes a minimal PKCS#1 `RSAPrivateKey` PEM structure containing ONLY a synthetic
-    /// non-prime `0x80..01` modulus of `bits` length and zero real cryptographic key material.
-    fn make_synthetic_pkcs1_pem(bits: usize) -> Zeroizing<Vec<u8>> {
-        let ver = encode_der_tlv(0x02, &[0x00]);
-        let byte_len = bits / 8;
-        let mut modulus = vec![0u8; byte_len + 1];
-        modulus[1] = 0x80;
-        modulus[byte_len] = 0x01;
-        let mod_tlv = encode_der_tlv(0x02, &modulus);
-        let pub_exp = encode_der_tlv(0x02, &[0x01, 0x00, 0x01]);
-
-        let mut seq_body = Vec::new();
-        seq_body.extend_from_slice(&ver);
-        seq_body.extend_from_slice(&mod_tlv);
-        seq_body.extend_from_slice(&pub_exp);
-        let der = encode_der_tlv(0x30, &seq_body);
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&der);
-        let pem =
-            format!("-----BEGIN RSA PRIVATE KEY-----\n{b64}\n-----END RSA PRIVATE KEY-----\n");
-        Zeroizing::new(pem.into_bytes())
-    }
+    use sentinel_testgen::{
+        build_synthetic_x509_der, make_synthetic_pkcs1_rsa_pem, SyntheticCertSpec,
+    };
 
     #[test]
     fn measures_exact_pkcs1_rsa1024_and_rsa2048_modulus_bits() {
-        let k1024 = inspect_private_key_header_zeroized(make_synthetic_pkcs1_pem(1024)).unwrap();
+        let k1024 =
+            inspect_private_key_header_zeroized(make_synthetic_pkcs1_rsa_pem(1024)).unwrap();
         assert_eq!(k1024.algorithm, "RSA");
         assert_eq!(k1024.key_size_bits, Some(1024));
         assert!(k1024.parse_note.is_none());
 
-        let k2048 = inspect_private_key_header_zeroized(make_synthetic_pkcs1_pem(2048)).unwrap();
+        let k2048 =
+            inspect_private_key_header_zeroized(make_synthetic_pkcs1_rsa_pem(2048)).unwrap();
         assert_eq!(k2048.algorithm, "RSA");
         assert_eq!(k2048.key_size_bits, Some(2048));
         assert!(k2048.parse_note.is_none());
+    }
+
+    #[test]
+    fn classifies_leaf_intermediate_and_root_ca_and_matches_san_wildcards() {
+        let leaf_der = build_synthetic_x509_der(&SyntheticCertSpec {
+            subject_cn: "api.example.com",
+            issuer_cn: "Example Intermediate CA",
+            is_ca: false,
+            san_dns_names: &["*.example.com", "example.com"],
+            ..Default::default()
+        });
+        let leaf = inspect_der_certificate_in_chain(&leaf_der, 0, 3).unwrap();
+        assert!(!leaf.is_ca);
+        assert_eq!(leaf.chain_role, CertChainRole::Leaf);
+        assert!(hostname_matches_cert("api.example.com", &leaf));
+        assert!(hostname_matches_cert("example.com", &leaf));
+        assert!(!hostname_matches_cert("sub.api.example.com", &leaf));
+        assert!(!hostname_matches_cert("other.org", &leaf));
+
+        let root_der = build_synthetic_x509_der(&SyntheticCertSpec {
+            rsa_bits: 4096,
+            subject_cn: "Example Root CA",
+            issuer_cn: "Example Root CA",
+            is_ca: true,
+            san_dns_names: &[],
+            ..Default::default()
+        });
+        let root = inspect_der_certificate_in_chain(&root_der, 2, 3).unwrap();
+        assert!(root.is_ca);
+        assert_eq!(root.chain_role, CertChainRole::RootCa);
     }
 
     #[test]

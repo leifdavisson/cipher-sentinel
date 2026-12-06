@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256, Sha384};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519Secret};
 use zeroize::Zeroizing;
 
-use crate::cert_inspector::{inspect_der_certificate, PublicKeyInventory};
+use crate::cert_inspector::{inspect_der_certificate_in_chain, PublicKeyInventory};
 
 /// Ephemeral client key material retained solely for the lifetime of a single TLS 1.3 probe.
 pub struct EphemeralClientKeys {
@@ -190,8 +190,12 @@ pub fn try_decrypt_tls13_certificates(
                                             return Tls13CertOutcome::EmptyChain;
                                         }
                                         let mut certs = Vec::new();
-                                        for der in &ders {
-                                            if let Ok(info) = inspect_der_certificate(der) {
+                                        for (chain_idx, der) in ders.iter().enumerate() {
+                                            if let Ok(info) = inspect_der_certificate_in_chain(
+                                                der,
+                                                chain_idx,
+                                                ders.len(),
+                                            ) {
                                                 certs.push(info);
                                             }
                                         }
