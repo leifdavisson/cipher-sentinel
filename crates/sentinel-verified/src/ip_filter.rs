@@ -7,11 +7,13 @@ use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IpPolicy {
     /// Default internet-safe policy: blocks RFC 1918, RFC 6598 CGNAT, RFC 4193 ULA,
-    /// loopback, link-local / cloud IMDS, multicast, documentation, and reserved ranges.
+    /// RFC 3849 (`2001:db8::/32`) & RFC 9637 (`3fff::/20`) lab/documentation prefixes,
+    /// RFC 5737 / RFC 2544 lab ranges, loopback, link-local / cloud IMDS, multicast, and reserved ranges.
     PublicOnly,
-    /// Enterprise internal audit policy (`--allow-private`): permits RFC 1918, RFC 6598 CGNAT,
-    /// and RFC 4193 IPv6 ULA, while STILL blocking loopback (`127.0.0.0/8`, `::1`),
-    /// link-local / cloud metadata (`169.254.0.0/16`, `fe80::/10`), unspecified, and multicast.
+    /// Enterprise & lab internal audit policy (`--allow-private`): permits RFC 1918, RFC 6598 CGNAT,
+    /// RFC 4193 IPv6 ULA, and RFC 3849 / RFC 9637 / RFC 5737 / RFC 2544 lab subnets (such as Containerlab `3fff::/20`),
+    /// while STILL blocking loopback (`127.0.0.0/8`, `::1`), link-local / cloud metadata (`169.254.0.0/16`, `fe80::/10`),
+    /// unspecified, IPv4-embedding transition tunnels (`6to4`, `Teredo`, `NAT64`), and multicast.
     AllowEnterprisePrivate,
 }
 
@@ -40,9 +42,7 @@ pub fn is_safe_v4(v4: Ipv4Addr, policy: IpPolicy) -> bool {
     if v4.is_loopback()
         || v4.is_link_local() // Blocks 169.254.169.254 cloud IMDS in ALL policies
         || v4.is_broadcast()
-        || v4.is_documentation()
         || is_this_net
-        || is_benchmark
         || is_ietf_protocol
         || is_multicast_or_reserved
     {
@@ -50,7 +50,9 @@ pub fn is_safe_v4(v4: Ipv4Addr, policy: IpPolicy) -> bool {
     }
 
     match policy {
-        IpPolicy::PublicOnly => !v4.is_private() && !is_cgnat,
+        IpPolicy::PublicOnly => {
+            !v4.is_private() && !is_cgnat && !v4.is_documentation() && !is_benchmark
+        }
         IpPolicy::AllowEnterprisePrivate => true,
     }
 }
@@ -60,7 +62,8 @@ pub fn is_safe_v6(v6: Ipv6Addr, policy: IpPolicy) -> bool {
     // Parenthesized bitwise mask (fixes v1 operator precedence bug where `!seg[0] & 0xFE00 == 0xFC00` blocked public IPv6)
     let is_ula = (seg[0] & 0xFE00) == 0xFC00; // fc00::/7 (RFC 4193)
     let is_multicast = (seg[0] & 0xFF00) == 0xFF00; // ff00::/8
-    let is_doc = seg[0] == 0x2001 && seg[1] == 0x0DB8; // 2001:db8::/32
+    let is_doc_or_lab =
+        (seg[0] == 0x2001 && seg[1] == 0x0DB8) || (seg[0] == 0x3FFF && (seg[1] & 0xF000) == 0); // 2001:db8::/32 (RFC 3849) & 3fff::/20 (RFC 9637)
     let is_6to4 = seg[0] == 0x2002; // 2002::/16 (embeds arbitrary IPv4)
     let is_teredo = seg[0] == 0x2001 && seg[1] == 0x0000; // 2001::/32 (embeds arbitrary IPv4)
     let is_nat64 = seg[0] == 0x0064 && seg[1] == 0xFF9B; // 64:ff9b::/96 & 64:ff9b:1::/48 (embeds IPv4)
@@ -70,7 +73,6 @@ pub fn is_safe_v6(v6: Ipv6Addr, policy: IpPolicy) -> bool {
         || v6.is_unspecified()
         || v6.is_unicast_link_local()
         || is_multicast
-        || is_doc
         || is_6to4
         || is_teredo
         || is_nat64
@@ -80,7 +82,7 @@ pub fn is_safe_v6(v6: Ipv6Addr, policy: IpPolicy) -> bool {
     }
 
     match policy {
-        IpPolicy::PublicOnly => !is_ula,
+        IpPolicy::PublicOnly => !is_ula && !is_doc_or_lab,
         IpPolicy::AllowEnterprisePrivate => true,
     }
 }
@@ -109,6 +111,14 @@ mod tests {
 
         assert!(!is_safe_ip(ula, IpPolicy::PublicOnly));
         assert!(is_safe_ip(ula, IpPolicy::AllowEnterprisePrivate));
+
+        // RFC 9637 (3fff::/20: 3fff:0000:: .. 3fff:0fff::) & RFC 3849 (2001:db8::/32) blocked in PublicOnly, allowed in --allow-private labs
+        let rfc9637_lab: IpAddr = "3fff:0abc::2".parse().unwrap();
+        let rfc3849_lab: IpAddr = "2001:db8:1::10".parse().unwrap();
+        assert!(!is_safe_ip(rfc9637_lab, IpPolicy::PublicOnly));
+        assert!(is_safe_ip(rfc9637_lab, IpPolicy::AllowEnterprisePrivate));
+        assert!(!is_safe_ip(rfc3849_lab, IpPolicy::PublicOnly));
+        assert!(is_safe_ip(rfc3849_lab, IpPolicy::AllowEnterprisePrivate));
 
         // IMDS & loopback blocked even when AllowEnterprisePrivate is active
         assert!(!is_safe_ip(mapped_imds, IpPolicy::PublicOnly));
@@ -167,7 +177,10 @@ mod kani_proofs {
         let s0: u16 = kani::any();
         let s1: u16 = kani::any();
         let v6 = Ipv6Addr::new(s0, s1, 0, 0, 0, 0, 0, 1);
-        if (s0 & 0xFE00) == 0xFC00 {
+        let is_v6_ula_or_lab = (s0 & 0xFE00) == 0xFC00
+            || (s0 == 0x2001 && s1 == 0x0DB8)
+            || (s0 == 0x3FFF && (s1 & 0xF000) == 0);
+        if is_v6_ula_or_lab {
             assert!(!is_safe_ip(IpAddr::V6(v6), IpPolicy::PublicOnly));
         }
         // Verify genuine global unicast 2606:4700::1 is permitted

@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-alpha.2-rc.4] - 2026-12-05
+
+### Fixed
+- **Portless & Bare IPv6 Target Normalization + RFC 9637 Lab Policy:** Supported bare IPv6 literals (`-t 2606:4700:4700::1111`, `-t ssh://3fff:0abc::2`), portless bracketed IPv6 (`-t [2606:4700:4700::1111]`), `tls://` scheme prefixes, and `--ssh` default port `:22` selection; enforced [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986) `[ipv6]` authority bracketing in SARIF output; and blocked [RFC 9637](https://www.rfc-editor.org/rfc/rfc9637.html) (`3fff::/20`) + [RFC 3849](https://www.rfc-editor.org/rfc/rfc3849.html) (`2001:db8::/32`) lab prefixes in `PublicOnly` mode while permitting them under `--allow-private` (verified in [Kani](https://github.com/model-checking/kani) `S3b`).
+
 ## [0.1.0-alpha.2-rc.3] - 2026-12-05
 
 ### Added

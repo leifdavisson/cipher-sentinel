@@ -6,6 +6,7 @@
 //! and `region.startLine` line numbers for multi-line key files (`known_hosts`, `authorized_keys`).
 
 use std::collections::BTreeMap;
+use std::net::Ipv6Addr;
 
 use sentinel_rules::RulesEngine;
 use sentinel_scanner::engine::ScanReport;
@@ -98,6 +99,15 @@ pub struct SarifRegion {
     pub start_line: u32,
 }
 
+fn bracket_bare_ipv6_authority(authority: &str) -> String {
+    let trimmed = authority.trim_end_matches('/');
+    if trimmed.parse::<Ipv6Addr>().is_ok() {
+        format!("[{trimmed}]")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Normalizes a `Finding.location` into a valid RFC 3986 `uri-reference` paired with its structured `Finding.line`.
 fn normalize_sarif_location(
     raw_location: &str,
@@ -107,8 +117,17 @@ fn normalize_sarif_location(
         .filter(|&l| l >= 1)
         .map(|start_line| SarifRegion { start_line });
 
-    if raw_location.starts_with("ssh://") || raw_location.starts_with("tls://") {
-        return (raw_location.to_string(), region);
+    if let Some(rest) = raw_location.strip_prefix("ssh://") {
+        return (
+            format!("ssh://{}", bracket_bare_ipv6_authority(rest)),
+            region,
+        );
+    }
+    if let Some(rest) = raw_location.strip_prefix("tls://") {
+        return (
+            format!("tls://{}", bracket_bare_ipv6_authority(rest)),
+            region,
+        );
     }
 
     let looks_like_fs_path = raw_location.starts_with('/')
@@ -126,8 +145,11 @@ fn normalize_sarif_location(
         };
         (uri, region)
     } else {
-        // Network endpoint (`host:port` or `[ipv6]:port`) -> prefix `tls://` for valid RFC 3986 URI syntax
-        (format!("tls://{raw_location}"), region)
+        // Network endpoint (`host:port`, `[ipv6]:port`, or bare `ipv6`) -> valid RFC 3986 `tls://` URI
+        (
+            format!("tls://{}", bracket_bare_ipv6_authority(raw_location)),
+            region,
+        )
     }
 }
 
@@ -194,4 +216,29 @@ pub fn render_sarif_json(report: &ScanReport) -> Result<String, serde_json::Erro
         }],
     };
     serde_json::to_string_pretty(&log)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brackets_bare_ipv6_authorities_per_rfc3986() {
+        assert_eq!(
+            normalize_sarif_location("2606:4700:4700::1111", None).0,
+            "tls://[2606:4700:4700::1111]"
+        );
+        assert_eq!(
+            normalize_sarif_location("ssh://3fff:0abc::2", None).0,
+            "ssh://[3fff:0abc::2]"
+        );
+        assert_eq!(
+            normalize_sarif_location("[2606:4700:4700::1111]:443", None).0,
+            "tls://[2606:4700:4700::1111]:443"
+        );
+        assert_eq!(
+            normalize_sarif_location("/etc/ssh/known_hosts", Some(7)).0,
+            "file:///etc/ssh/known_hosts"
+        );
+    }
 }
