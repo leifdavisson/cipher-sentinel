@@ -47,9 +47,10 @@ ssh://127.0.0.5/32
         .output()
         .unwrap();
 
+    // Every target here is blocked, so nothing is scanned: report-only mode exits `3`, not `0`.
     assert_eq!(
         out.status.code(),
-        Some(0),
+        Some(3),
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -71,7 +72,7 @@ ssh://127.0.0.5/32
         ])
         .output()
         .unwrap();
-    assert_eq!(quiet_out.status.code(), Some(0));
+    assert_eq!(quiet_out.status.code(), Some(3));
     assert!(
         quiet_out.stderr.is_empty(),
         "expected empty stderr under -q, got: {}",
