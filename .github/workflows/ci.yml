@@ -90,6 +90,16 @@ jobs:
             exit 1
           fi
 
+  security-advisories:
+    # Separate from license-and-dep-audit so a newly published RustSec advisory shows up as its
+    # own failing check instead of hiding the license, source and cargo-vet results.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+
   dependency-diff-review:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest

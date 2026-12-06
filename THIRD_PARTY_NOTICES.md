@@ -10,7 +10,7 @@
 |---------|---------|---------------------|---------------|-------------------------|
 | **`ml-kem`** (FIPS 203 ML-KEM) | `Apache-2.0 OR MIT` | [RustCrypto/KEMs](https://github.com/RustCrypto/KEMs) | [docs.rs/ml-kem](https://docs.rs/ml-kem/) | [RustCrypto](https://github.com/RustCrypto) |
 | **`x25519-dalek`** (X25519 ECDH) | `BSD-3-Clause` | [dalek-cryptography/curve25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek) | [docs.rs/x25519-dalek](https://docs.rs/x25519-dalek/) | [dalek.rs](https://dalek.rs/) |
-| **`p256`** (FIPS 186-5 `secp256r1` ECDH) | `Apache-2.0 OR MIT` | [RustCrypto/elliptic-curves](https://github.com/RustCrypto/elliptic-curves) | [docs.rs/p256](https://docs.rs/p256/) | [RustCrypto](https://github.com/RustCrypto) |
+| **`p256` & `p384`** (FIPS 186-5 `secp256r1` / `secp384r1` ECDH) | `Apache-2.0 OR MIT` | [RustCrypto/elliptic-curves](https://github.com/RustCrypto/elliptic-curves) | [docs.rs/p256](https://docs.rs/p256/) / [docs.rs/p384](https://docs.rs/p384/) | [RustCrypto](https://github.com/RustCrypto) |
 | **`aes-gcm` & `chacha20poly1305`** | `Apache-2.0 OR MIT` | [RustCrypto/AEADs](https://github.com/RustCrypto/AEADs) | [docs.rs/aes-gcm](https://docs.rs/aes-gcm/) / [docs.rs/chacha20poly1305](https://docs.rs/chacha20poly1305/) | [RustCrypto](https://github.com/RustCrypto) |
 | **`hkdf`** (RFC 5869 HKDF) | `Apache-2.0 OR MIT` | [RustCrypto/KDFs](https://github.com/RustCrypto/KDFs) | [docs.rs/hkdf](https://docs.rs/hkdf/) | [RustCrypto](https://github.com/RustCrypto) |
 | **`sha2`** (SHA-256 / SHA-384) | `Apache-2.0 OR MIT` | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) | [docs.rs/sha2](https://docs.rs/sha2/) | [RustCrypto](https://github.com/RustCrypto) |

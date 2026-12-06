@@ -77,6 +77,32 @@ pub struct TargetScanOutcome {
     pub skipped_or_error: Option<String>,
 }
 
+impl TargetScanOutcome {
+    /// `true` when the target was skipped, blocked or unreachable and no probe succeeded,
+    /// so the report holds nothing about it. An empty finding list then does not mean "clean".
+    pub fn was_not_scanned(&self) -> bool {
+        self.skipped_or_error.is_some() && self.tls_probes.is_empty() && self.ssh_probe.is_none()
+    }
+}
+
+impl ScanReport {
+    /// Number of network targets that could not be scanned at all.
+    pub fn unscanned_target_count(&self) -> usize {
+        self.target_outcomes
+            .iter()
+            .filter(|t| t.was_not_scanned())
+            .count()
+    }
+
+    /// `true` when network targets were requested, none of them could be scanned and no local
+    /// asset was found: the scan produced no information, which must not read as a clean result.
+    pub fn nothing_was_scanned(&self) -> bool {
+        !self.target_outcomes.is_empty()
+            && self.unscanned_target_count() == self.target_outcomes.len()
+            && self.local_discoveries.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanReport {
     pub scanned_at: DateTime<Utc>,
