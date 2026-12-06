@@ -83,6 +83,19 @@ fn find_openssl_bin() -> Option<String> {
     None
 }
 
+fn find_openssl_3_5_pqc_bin() -> Option<String> {
+    let bin = find_openssl_bin()?;
+    let out = Command::new(&bin)
+        .args(["list", "-tls-signature-algorithms"])
+        .output()
+        .ok()?;
+    if out.status.success() && String::from_utf8_lossy(&out.stdout).contains("mldsa65") {
+        Some(bin)
+    } else {
+        None
+    }
+}
+
 #[test]
 fn live_openssl_s_server_tls13_p256_hrr_succeeds_over_ipv6_or_ipv4_on_single_connection() {
     let Some(openssl_bin) = find_openssl_bin() else {
@@ -471,6 +484,469 @@ fn enterprise_254_host_slash24_scale_sweep_validates_cbom_sarif_html_in_bounded_
         fs::metadata(&cbom_path).unwrap().len(),
         fs::metadata(&sarif_path).unwrap().len(),
         html_str.len()
+    );
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn live_openssl_3_5_pqc_hrr_mldsa_slhdsa_mlkem_matrix() {
+    let Some(openssl_bin) = find_openssl_3_5_pqc_bin() else {
+        eprintln!(
+            "Skipping live OpenSSL 3.5+ PQC matrix test: OpenSSL < 3.5 without native mldsa65"
+        );
+        return;
+    };
+
+    let bind_ip: IpAddr = if let Some(v6) = detect_local_safe_ipv6() {
+        IpAddr::V6(v6)
+    } else if let Some(v4) = detect_local_private_ipv4() {
+        v4
+    } else {
+        eprintln!("Skipping live OpenSSL 3.5+ PQC matrix test: no non-loopback IP interface");
+        return;
+    };
+
+    let tmp_dir =
+        std::env::temp_dir().join(format!("sentinel_openssl35_pqc_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).unwrap();
+
+    let gen_self_signed = |alg: &str, cn: &str, prefix: &str| -> (PathBuf, PathBuf) {
+        let key = tmp_dir.join(format!("{prefix}.key"));
+        let cert = tmp_dir.join(format!("{prefix}.crt"));
+        let st = Command::new(&openssl_bin)
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                alg,
+                "-keyout",
+                key.to_str().unwrap(),
+                "-out",
+                cert.to_str().unwrap(),
+                "-days",
+                "60",
+                "-nodes",
+                "-subj",
+                &format!("/CN={cn}"),
+                "-addext",
+                &format!("subjectAltName=DNS:{cn}"),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(st.success(), "openssl req -newkey {alg} failed");
+        (key, cert)
+    };
+
+    // Build an SLH-DSA-SHA2-128f offline Root CA signing an ML-DSA-65 TLS Leaf certificate!
+    let slh_root_key = tmp_dir.join("slh_root.key");
+    let slh_root_cert = tmp_dir.join("slh_root.crt");
+    assert!(
+        Command::new(&openssl_bin)
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "SLH-DSA-SHA2-128f",
+                "-keyout",
+                slh_root_key.to_str().unwrap(),
+                "-out",
+                slh_root_cert.to_str().unwrap(),
+                "-days",
+                "60",
+                "-nodes",
+                "-subj",
+                "/CN=SLH-DSA PQC Root CA",
+                "-addext",
+                "basicConstraints=critical,CA:TRUE",
+                "-addext",
+                "keyUsage=critical,keyCertSign,cRLSign",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success(),
+        "SLH-DSA Root CA generation failed"
+    );
+
+    let leaf65_key = tmp_dir.join("leaf_mldsa65.key");
+    let leaf65_csr = tmp_dir.join("leaf_mldsa65.csr");
+    let leaf65_cert = tmp_dir.join("leaf_mldsa65.crt");
+    let leaf_ext = tmp_dir.join("leaf_ext.cnf");
+    fs::write(
+        &leaf_ext,
+        "basicConstraints=CA:FALSE\nsubjectAltName=DNS:pqc-chain.internal\n",
+    )
+    .unwrap();
+    assert!(Command::new(&openssl_bin)
+        .args([
+            "req",
+            "-new",
+            "-newkey",
+            "ML-DSA-65",
+            "-keyout",
+            leaf65_key.to_str().unwrap(),
+            "-out",
+            leaf65_csr.to_str().unwrap(),
+            "-nodes",
+            "-subj",
+            "/CN=pqc-chain.internal",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new(&openssl_bin)
+        .args([
+            "x509",
+            "-req",
+            "-in",
+            leaf65_csr.to_str().unwrap(),
+            "-CA",
+            slh_root_cert.to_str().unwrap(),
+            "-CAkey",
+            slh_root_key.to_str().unwrap(),
+            "-CAcreateserial",
+            "-out",
+            leaf65_cert.to_str().unwrap(),
+            "-days",
+            "2",
+            "-extfile",
+            leaf_ext.to_str().unwrap(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success());
+
+    let (mldsa65_key, mldsa65_cert) = gen_self_signed("ML-DSA-65", "mldsa65.internal", "mldsa65");
+    let (mldsa87_key, mldsa87_cert) = gen_self_signed("ML-DSA-87", "mldsa87.internal", "mldsa87");
+    let (mldsa44_key, mldsa44_cert) = gen_self_signed("ML-DSA-44", "mldsa44.internal", "mldsa44");
+
+    struct LiveCase<'a> {
+        groups_arg: &'a str,
+        expected_group: &'a str,
+        expected_mode: &'a str,
+        cert: &'a Path,
+        key: &'a Path,
+        chain: Option<&'a Path>,
+        expected_leaf_alg: &'a str,
+        expected_leaf_bits: u64,
+        fail_on: Option<&'a str>,
+        expected_exit: i32,
+    }
+
+    let cases = [
+        // 1. SecP256r1MLKEM768 HRR + ML-DSA-65 cert with `--fail-on high` -> exit 0 (not 3!)
+        LiveCase {
+            groups_arg: "SecP256r1MLKEM768",
+            expected_group: "SecP256r1MLKEM768",
+            expected_mode: "hybrid",
+            cert: &mldsa65_cert,
+            key: &mldsa65_key,
+            chain: None,
+            expected_leaf_alg: "ML-DSA-65",
+            expected_leaf_bits: 15616,
+            fail_on: Some("high"),
+            expected_exit: 0,
+        },
+        // 2. SecP384r1MLKEM1024 HRR + ML-DSA-65 leaf signed by SLH-DSA-SHA2-128f Root CA!
+        LiveCase {
+            groups_arg: "SecP384r1MLKEM1024",
+            expected_group: "SecP384r1MLKEM1024",
+            expected_mode: "hybrid",
+            cert: &leaf65_cert,
+            key: &leaf65_key,
+            chain: Some(&slh_root_cert),
+            expected_leaf_alg: "ML-DSA-65",
+            expected_leaf_bits: 15616,
+            fail_on: Some("high"),
+            expected_exit: 0,
+        },
+        // 3. Pure MLKEM768 HRR + ML-DSA-87 CNSA 2.0 cert!
+        LiveCase {
+            groups_arg: "MLKEM768",
+            expected_group: "MLKEM768",
+            expected_mode: "pure_pqc",
+            cert: &mldsa87_cert,
+            key: &mldsa87_key,
+            chain: None,
+            expected_leaf_alg: "ML-DSA-87",
+            expected_leaf_bits: 20736,
+            fail_on: Some("low"),
+            expected_exit: 0,
+        },
+        // 4. Pure MLKEM512 HRR + ML-DSA-44 cert -> emits TLS-PQC-LEVEL1-MLKEM512 (LOW -> exit 1 under --fail-on low!)
+        LiveCase {
+            groups_arg: "MLKEM512",
+            expected_group: "MLKEM512",
+            expected_mode: "pure_pqc",
+            cert: &mldsa44_cert,
+            key: &mldsa44_key,
+            chain: None,
+            expected_leaf_alg: "ML-DSA-44",
+            expected_leaf_bits: 10496,
+            fail_on: Some("low"),
+            expected_exit: 1,
+        },
+        // 5. Classical NIST P-384 (secp384r1) HRR -> Complete cert decryption on 1 connection!
+        LiveCase {
+            groups_arg: "P-384",
+            expected_group: "secp384r1",
+            expected_mode: "none",
+            cert: &mldsa65_cert,
+            key: &mldsa65_key,
+            chain: None,
+            expected_leaf_alg: "ML-DSA-65",
+            expected_leaf_bits: 15616,
+            fail_on: None,
+            expected_exit: 0,
+        },
+    ];
+
+    for (idx, c) in cases.iter().enumerate() {
+        let port = {
+            let l = TcpListener::bind(SocketAddr::new(bind_ip, 0)).unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let accept_arg = match bind_ip {
+            IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+            IpAddr::V4(v4) => format!("{v4}:{port}"),
+        };
+
+        let mut srv_cmd = Command::new(&openssl_bin);
+        srv_cmd.args([
+            "s_server",
+            "-accept",
+            &accept_arg,
+            "-cert",
+            c.cert.to_str().unwrap(),
+            "-key",
+            c.key.to_str().unwrap(),
+            "-tls1_3",
+            "-groups",
+            c.groups_arg,
+            "-www",
+        ]);
+        if let Some(ch) = c.chain {
+            srv_cmd.args(["-cert_chain", ch.to_str().unwrap()]);
+        }
+        let mut s_server = srv_cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let sock = SocketAddr::new(bind_ip, port);
+        let mut ready = false;
+        for _ in 0..40 {
+            if TcpStream::connect_timeout(&sock, Duration::from_millis(50)).is_ok() {
+                ready = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            ready,
+            "openssl s_server case #{idx} ({}) did not start",
+            c.groups_arg
+        );
+
+        let out_json = tmp_dir.join(format!("case_{idx}.json"));
+        let mut cli = Command::new(sentinel_bin());
+        cli.args([
+            "scan",
+            "-t",
+            &accept_arg,
+            "-m",
+            "fast",
+            "--allow-private",
+            "-f",
+            "json",
+            "-o",
+            out_json.to_str().unwrap(),
+        ]);
+        if let Some(fo) = c.fail_on {
+            cli.args(["--fail-on", fo]);
+        }
+        let res = cli.output().unwrap();
+
+        // For Case #2 (Pure MLKEM768 + ML-DSA-87), also export CBOM while s_server is up and validate schema!
+        if c.groups_arg == "MLKEM768" {
+            let cbom_file = tmp_dir.join("pure_mlkem768.cbom.json");
+            let cbom_res = Command::new(sentinel_bin())
+                .args([
+                    "scan",
+                    "-t",
+                    &accept_arg,
+                    "-m",
+                    "fast",
+                    "--allow-private",
+                    "-f",
+                    "cbom",
+                    "-o",
+                    cbom_file.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(cbom_res.status.code(), Some(0));
+            let cbom_val: Value =
+                serde_json::from_str(&fs::read_to_string(&cbom_file).unwrap()).unwrap();
+            let comps = cbom_val["components"].as_array().unwrap();
+            let mlkem_comp = comps
+                .iter()
+                .find(|x| x["name"] == "MLKEM768")
+                .expect("CBOM missing MLKEM768");
+            assert_eq!(
+                mlkem_comp["cryptoProperties"]["algorithmProperties"]["primitive"],
+                "kem"
+            );
+            assert_eq!(
+                mlkem_comp["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"],
+                3
+            );
+
+            let validator = workspace_root().join("scripts").join("validate-schemas.py");
+            if Command::new("python3")
+                .args(["-c", "import jsonschema"])
+                .output()
+                .is_ok_and(|o| o.status.success())
+            {
+                assert!(Command::new("python3")
+                    .args([
+                        validator.to_str().unwrap(),
+                        "--kind",
+                        "cbom",
+                        "--input",
+                        cbom_file.to_str().unwrap(),
+                        "--require-non-empty-components",
+                    ])
+                    .status()
+                    .unwrap()
+                    .success());
+            }
+        }
+
+        let _ = s_server.kill();
+        let _ = s_server.wait();
+
+        assert_eq!(
+            res.status.code(),
+            Some(c.expected_exit),
+            "case #{idx} ({}) unexpected exit code; stderr={}",
+            c.groups_arg,
+            String::from_utf8_lossy(&res.stderr)
+        );
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&out_json).unwrap()).unwrap();
+        let outcome = &parsed["target_outcomes"][0];
+        assert_eq!(outcome["connections_used"].as_u64(), Some(1));
+        let probe = &outcome["tls_probes"][0];
+        assert_eq!(probe["negotiated_version"].as_str(), Some("TLS 1.3"));
+        assert_eq!(probe["negotiated_group"].as_str(), Some(c.expected_group));
+        assert_eq!(probe["pqc_kex_mode"].as_str(), Some(c.expected_mode));
+        assert_eq!(
+            probe["cert_status"].as_str(),
+            Some("Complete"),
+            "case #{idx} ({}) cert decryption was not Complete: {probe}",
+            c.groups_arg
+        );
+        let certs = probe["certificates"].as_array().unwrap();
+        assert_eq!(certs[0]["algorithm"].as_str(), Some(c.expected_leaf_alg));
+        assert_eq!(
+            certs[0]["key_size_bits"].as_u64(),
+            Some(c.expected_leaf_bits)
+        );
+        if c.chain.is_some() {
+            assert_eq!(certs.len(), 2, "expected Leaf + SLH-DSA Root CA in chain");
+            assert_eq!(
+                certs[0]["signature_algorithm"].as_str(),
+                Some("SLH-DSA-SHA2-128f")
+            );
+            assert_eq!(certs[1]["algorithm"].as_str(), Some("SLH-DSA-SHA2-128f"));
+            assert_eq!(certs[1]["key_size_bits"].as_u64(), Some(256));
+        }
+        if c.groups_arg == "MLKEM512" {
+            let findings = parsed["findings"].as_array().unwrap();
+            assert!(
+                findings
+                    .iter()
+                    .any(|f| f["finding_id"] == "TLS-PQC-LEVEL1-MLKEM512"),
+                "expected TLS-PQC-LEVEL1-MLKEM512 finding, got {findings:?}"
+            );
+        }
+    }
+
+    // 6. Local `--local` scan of OpenSSL 3.5-generated ML-DSA-65, SLH-DSA-SHA2-128s, and ML-KEM-768 PKCS#8 keys!
+    let local_dir = tmp_dir.join("local_pqc_keys");
+    fs::create_dir_all(&local_dir).unwrap();
+    for (alg, fname) in [
+        ("ML-DSA-65", "mldsa65_pkcs8.key"),
+        ("SLH-DSA-SHA2-128s", "slhdsa128s_pkcs8.key"),
+        ("ML-KEM-768", "mlkem768_pkcs8.key"),
+    ] {
+        assert!(
+            Command::new(&openssl_bin)
+                .args([
+                    "genpkey",
+                    "-algorithm",
+                    alg,
+                    "-out",
+                    local_dir.join(fname).to_str().unwrap(),
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success(),
+            "openssl genpkey -algorithm {alg} failed"
+        );
+    }
+
+    let local_json_path = tmp_dir.join("local_pqc.json");
+    let local_res = Command::new(sentinel_bin())
+        .args([
+            "scan",
+            "--local",
+            local_dir.to_str().unwrap(),
+            "-f",
+            "json",
+            "-o",
+            local_json_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(local_res.status.code(), Some(0));
+    let local_parsed: Value =
+        serde_json::from_str(&fs::read_to_string(&local_json_path).unwrap()).unwrap();
+    let discoveries = local_parsed["local_discoveries"].as_array().unwrap();
+    assert_eq!(discoveries.len(), 3, "got {discoveries:?}");
+    for (expected_alg, expected_bits) in [
+        ("ML-DSA-65", 15616u64),
+        ("SLH-DSA-SHA2-128s", 256u64),
+        ("ML-KEM-768", 9472u64),
+    ] {
+        let hit = discoveries
+            .iter()
+            .find(|d| d["key_info"]["algorithm"] == expected_alg)
+            .unwrap_or_else(|| {
+                panic!("missing local PKCS#8 discovery for {expected_alg}: {discoveries:?}")
+            });
+        assert_eq!(
+            hit["key_info"]["key_size_bits"].as_u64(),
+            Some(expected_bits)
+        );
+    }
+    assert!(
+        local_parsed["findings"].as_array().unwrap().is_empty(),
+        "expected 0 findings on PQC PKCS#8 keys, got {:?}",
+        local_parsed["findings"]
     );
 
     let _ = fs::remove_dir_all(&tmp_dir);

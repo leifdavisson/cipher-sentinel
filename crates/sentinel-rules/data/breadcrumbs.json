@@ -95,13 +95,13 @@
   },
   "MISSING-PQC-HYBRID-KEX-TLS": {
     "severity": "MEDIUM",
-    "summary": "Endpoint did not negotiate post-quantum hybrid key exchange (X25519MLKEM768, RFC 10024 / FIPS 203).",
+    "summary": "Endpoint did not negotiate post-quantum key exchange (X25519MLKEM768 / SecP256r1MLKEM768 / SecP384r1MLKEM1024 / ML-KEM, RFC 10024 / FIPS 203).",
     "steps": [
       {
         "order": 1,
         "os": "linux/macos",
         "action": "Upgrade TLS termination stack to OpenSSL 3.5+, BoringSSL, AWS-LC, or Caddy/Cloudflare edge and include X25519MLKEM768 in TLS 1.3 groups.",
-        "command": "# OpenSSL 3.5+ / Nginx: ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1:secp384r1;",
+        "command": "# OpenSSL 3.5+ / Nginx: ssl_ecdh_curve X25519MLKEM768:SecP256r1MLKEM768:X25519:prime256v1:secp384r1;",
         "verification": "openssl version"
       },
       {
@@ -109,7 +109,20 @@
         "os": "all",
         "action": "Re-test hybrid ML-KEM key share negotiation in fast mode.",
         "command": "sentinel scan --target <HOST>:<PORT> --mode fast",
-        "verification": "Output reports negotiated group `X25519MLKEM768`."
+        "verification": "Output reports negotiated group `X25519MLKEM768` or `SecP256r1MLKEM768`."
+      }
+    ]
+  },
+  "TLS-PQC-LEVEL1-MLKEM512": {
+    "severity": "LOW",
+    "summary": "TLS 1.3 endpoint negotiated standalone MLKEM512 (NIST Quantum Security Category 1, AES-128 equivalent) instead of Category 3 (X25519MLKEM768 / SecP256r1MLKEM768 / MLKEM768) or Category 5 (SecP384r1MLKEM1024 / MLKEM1024).",
+    "steps": [
+      {
+        "order": 1,
+        "os": "linux/macos",
+        "action": "Prioritize Category 3 or Category 5 ML-KEM hybrid or pure groups ahead of MLKEM512 in TLS 1.3 group configuration.",
+        "command": "# OpenSSL 3.5+ / Nginx: ssl_ecdh_curve X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:MLKEM768:MLKEM1024:X25519:prime256v1;",
+        "verification": "sentinel scan --target <HOST>:<PORT> --mode fast"
       }
     ]
   },
