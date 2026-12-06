@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::cert_inspector::{inspect_der_certificate_in_chain, PublicKeyInventory};
 use crate::cipher_catalog::{
-    format_named_group, format_tls_version, lookup_cipher, CipherInfo, ExtensiveProbeGroup,
+    format_named_group, format_tls_version, is_pqc_kex_group, lookup_cipher, CipherInfo,
+    ExtensiveProbeGroup,
 };
 use crate::tls13_decrypt::{
     try_decrypt_tls13_certificates_with_transcript, EphemeralClientKeys, Tls13CertOutcome,
@@ -88,6 +89,11 @@ const DEFAULT_SIG_ALGS: &[u16] = &[
     0x0806, // rsa_pss_rsae_sha512
     0x0401, // rsa_pkcs1_sha256
     0x0201, // rsa_pkcs1_sha1
+    // PQC certificate authentication (draft-ietf-tls-mldsa): offered so ML-DSA-only servers
+    // complete the handshake and their certificate can be inventoried (CertificateVerify is not checked).
+    0x0905, // mldsa65
+    0x0904, // mldsa44
+    0x0906, // mldsa87
 ];
 
 impl PreparedTlsProbe {
@@ -123,6 +129,12 @@ impl PreparedTlsProbe {
                 GROUP_X25519,
                 GROUP_SECP256R1,
                 GROUP_SECP384R1,
+                // Advertised without key shares: a server that only supports these answers with a
+                // HelloRetryRequest naming the group, which is enough to inventory its PQC posture.
+                0x11EB, // SecP256r1MLKEM768 (RFC 10024)
+                0x11ED, // SecP384r1MLKEM1024 (RFC 10024)
+                0x0201, // MLKEM768
+                0x0202, // MLKEM1024
             ],
             signature_algorithms: DEFAULT_SIG_ALGS,
             key_shares: &key_shares,
@@ -388,7 +400,7 @@ impl PreparedTlsProbe {
                     negotiated_group_code: first_sh.key_share_group,
                     dhe_prime_bits: None,
                     expected_sni: self.expected_sni.clone(),
-                    is_pqc_hybrid_kex: matches!(first_sh.key_share_group, Some(0x11EB..=0x11ED)),
+                    is_pqc_hybrid_kex: first_sh.key_share_group.is_some_and(is_pqc_kex_group),
                     cert_status: CertCollectionStatus::Incomplete {
                         reason: reason.clone(),
                     },
@@ -404,7 +416,7 @@ impl PreparedTlsProbe {
         let mut negotiated_group_code = sh.key_share_group;
         let mut negotiated_group = sh.key_share_group.map(format_named_group).map(String::from);
         let mut dhe_prime_bits = None;
-        let is_pqc_hybrid_kex = matches!(sh.key_share_group, Some(0x11EB..=0x11ED));
+        let is_pqc_hybrid_kex = sh.key_share_group.is_some_and(is_pqc_kex_group);
 
         let mut certificates = Vec::new();
         let mut tls13_cert_stub_note = None;
@@ -541,5 +553,52 @@ impl PreparedTlsProbe {
             certificates,
             tls13_cert_stub_note,
         })
+    }
+}
+
+#[cfg(test)]
+mod pqc_offer_tests {
+    use super::*;
+
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    fn be(codes: &[u16]) -> Vec<u8> {
+        codes.iter().flat_map(|c| c.to_be_bytes()).collect()
+    }
+
+    #[test]
+    fn primary_probe_offers_every_rfc10024_hybrid_and_pure_mlkem_group() {
+        let probe = PreparedTlsProbe::new_primary_pqc_probe(Some("example.test")).unwrap();
+        let groups = be(&[
+            0x11EC, 0x001D, 0x0017, 0x0018, 0x11EB, 0x11ED, 0x0201, 0x0202,
+        ]);
+        assert!(contains(&probe.client_hello_record, &groups));
+    }
+
+    #[test]
+    fn primary_probe_offers_mldsa_signature_schemes() {
+        let probe = PreparedTlsProbe::new_primary_pqc_probe(Some("example.test")).unwrap();
+        assert!(contains(
+            &probe.client_hello_record,
+            &be(&[0x0905, 0x0904, 0x0906])
+        ));
+    }
+
+    #[test]
+    fn pqc_group_classification() {
+        for code in [0x11EB, 0x11EC, 0x11ED, 0x0200, 0x0201, 0x0202] {
+            assert!(is_pqc_kex_group(code), "{code:#06x} should be post-quantum");
+        }
+        for code in [
+            0x001D, 0x001E, 0x0017, 0x0018, 0x0019, 0x0100, 0x11EA, 0x11EE,
+        ] {
+            assert!(
+                !is_pqc_kex_group(code),
+                "{code:#06x} should not be post-quantum"
+            );
+        }
+        assert_eq!(format_named_group(0x0201), "MLKEM768");
     }
 }
