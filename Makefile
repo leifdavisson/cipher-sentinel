@@ -1,9 +1,12 @@
 # Copyright (C) 2026 Cipher Sentinel Contributors
 # SPDX-License-Identifier: AGPL-3.0-only
 
-.PHONY: all build release test lint fmt fmt-fix doc kani deny vet bench clean
+.PHONY: all build release test lint fmt fmt-fix doc kani deny vet bench fuzz clean
 
 all: fmt lint test doc deny vet
+
+fuzz:
+	SENTINEL_FUZZ_ITERS=1000000 cargo test --release -p sentinel-core --test parser_chaos_fuzzer -- --nocapture
 
 build:
 	cargo build --workspace
