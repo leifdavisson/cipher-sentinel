@@ -91,9 +91,20 @@ pub struct ScanArgs {
     #[arg(long, short = 'j')]
     pub concurrency: Option<usize>,
 
+    /// Cap TCP connections to any single IP address across ALL targets of the scan (for example
+    /// many host names or ports on one server). Default: no job-wide cap, per-target budget only.
+    /// Independently of this flag, at most one connection per IP is open at any time.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub max_connections_per_ip: Option<u32>,
+
     /// Permit probing enterprise private ranges (RFC 1918, RFC 6598 CGNAT, IPv6 ULA; loopback & cloud IMDS stay blocked)
     #[arg(long)]
     pub allow_private: bool,
+
+    /// Also permit loopback (127.0.0.0/8, ::1) to scan services on this host; implies --allow-private.
+    /// Link-local and cloud metadata endpoints stay blocked.
+    #[arg(long)]
+    pub allow_loopback: bool,
 
     /// Force SSH banner/KEXINIT probing even when target port != 22
     #[arg(long)]

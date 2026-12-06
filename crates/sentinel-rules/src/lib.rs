@@ -8,7 +8,7 @@ use chrono::Utc;
 use sentinel_core::cert_inspector::{
     hostname_matches_cert, CertChainRole, KeyContextKind, PublicKeyInventory,
 };
-use sentinel_core::cipher_catalog::CipherPosture;
+use sentinel_core::cipher_catalog::{describe_named_group, CipherPosture};
 use sentinel_core::ssh_prober::SshProbeSummary;
 use sentinel_core::tls_prober::TlsProbeSummary;
 use serde::{Deserialize, Serialize};
@@ -331,28 +331,56 @@ impl RulesEngine {
             }));
         }
 
-        // 4. Target-level PQC Hybrid KEX check across all succeeded TLS probes
-        if probes.iter().all(|p| !p.is_pqc_hybrid_kex) {
-            if let Some(best_probe) = probes
-                .iter()
-                .find(|p| p.probe_label.starts_with("Primary"))
-                .or_else(|| probes.iter().max_by_key(|p| p.negotiated_version_code))
-            {
-                let group_desc = best_probe
-                    .negotiated_group
-                    .as_deref()
-                    .unwrap_or("non-PQC-KEX");
+        // 4. Target-level PQC KEX check across all succeeded TLS probes:
+        //    - Category >= 3 hybrids/KEMs (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`,
+        //      `MLKEM768`, `MLKEM1024`) satisfy PQC KEX with zero findings.
+        //    - Standalone `MLKEM512` (`0x0200`, Category 1 < Category 3) emits `TLS-PQC-LEVEL1-MLKEM512` (`LOW`).
+        //    - Classical-only KEX (`X25519`, `secp256r1`, etc.) emits `MISSING-PQC-HYBRID-KEX-TLS` (`MEDIUM`).
+        let has_level3_or_higher_pqc = probes.iter().any(|p| {
+            p.is_pqc_hybrid_kex
+                && p.negotiated_group_code
+                    .map(|g| describe_named_group(g).nist_quantum_level >= 3)
+                    .unwrap_or_else(|| p.negotiated_group.as_deref() != Some("MLKEM512"))
+        });
+
+        if !has_level3_or_higher_pqc {
+            if let Some(lvl1_probe) = probes.iter().find(|p| {
+                p.negotiated_group_code == Some(0x0200)
+                    || p.negotiated_group.as_deref() == Some("MLKEM512")
+            }) {
                 findings.push(self.build_finding(FindingSpec {
-                    finding_id: "MISSING-PQC-HYBRID-KEX-TLS",
+                    finding_id: "TLS-PQC-LEVEL1-MLKEM512",
                     location: target,
                     line: None,
-                    asset_name: &format!("{} ({group_desc})", best_probe.negotiated_version),
-                    primitive: "key-agree",
-                    key_size_bits: Some(256),
-                    qlevel: 0,
+                    asset_name: &format!("{} (MLKEM512)", lvl1_probe.negotiated_version),
+                    primitive: "kem",
+                    key_size_bits: Some(6400),
+                    qlevel: 1,
                     classical: 128,
-                    extra_note: best_probe.tls13_cert_stub_note.as_deref(),
+                    extra_note: lvl1_probe.tls13_cert_stub_note.as_deref(),
                 }));
+            } else if probes.iter().all(|p| !p.is_pqc_hybrid_kex) {
+                if let Some(best_probe) = probes
+                    .iter()
+                    .find(|p| p.probe_label.starts_with("Primary"))
+                    .or_else(|| probes.iter().max_by_key(|p| p.negotiated_version_code))
+                {
+                    let group_desc = best_probe
+                        .negotiated_group
+                        .as_deref()
+                        .unwrap_or("non-PQC-KEX");
+                    findings.push(self.build_finding(FindingSpec {
+                        finding_id: "MISSING-PQC-HYBRID-KEX-TLS",
+                        location: target,
+                        line: None,
+                        asset_name: &format!("{} ({group_desc})", best_probe.negotiated_version),
+                        primitive: "key-agree",
+                        key_size_bits: Some(256),
+                        qlevel: 0,
+                        classical: 128,
+                        extra_note: best_probe.tls13_cert_stub_note.as_deref(),
+                    }));
+                }
             }
         }
 
@@ -369,7 +397,6 @@ impl RulesEngine {
 
                 if idx == 0
                     && cert.chain_role == CertChainRole::Leaf
-                    && !cert.is_ca
                     && probe
                         .expected_sni
                         .as_deref()
@@ -497,12 +524,14 @@ impl RulesEngine {
         };
 
         let is_x509 = key.context_kind == KeyContextKind::X509Certificate;
+        // The chain role decides, not the `CA:TRUE` flag alone: a CA certificate a server
+        // presents as its own end-entity (index 0) is a `Leaf` and gets the leaf checks.
         let is_ca_cert = is_x509
-            && (key.is_ca
-                || matches!(
-                    key.chain_role,
-                    CertChainRole::IntermediateCa | CertChainRole::RootCa
-                ));
+            && match key.chain_role {
+                CertChainRole::Leaf => false,
+                CertChainRole::IntermediateCa | CertChainRole::RootCa => true,
+                CertChainRole::NotApplicable => key.is_ca,
+            };
         let is_root_ca = is_x509 && key.chain_role == CertChainRole::RootCa;
 
         // 2. X.509 Certificate Validity Window Checks:
@@ -560,7 +589,7 @@ impl RulesEngine {
         }
 
         // 3. Evaluate measured RSA/DSA sizes with role- and context-appropriate remediation:
-        //    - Leaf X.509 (`!is_ca`) -> `RSA-CERT-ECDSA-MIGRATION` (Certbot/ACME)
+        //    - Leaf X.509 (`!is_ca_cert`, including a `CA:TRUE` cert served at index 0) -> `RSA-CERT-ECDSA-MIGRATION` (Certbot/ACME)
         //    - Upstream CA (`CA:TRUE` / Intermediate / Root) with RSA>=2048 -> DO NOT emit Certbot renewal!
         //    - Upstream CA with RSA<2048 -> `CA-TRUST-WEAK-RSA-1024`
         if key.algorithm == "RSA" || key.algorithm == "DSA" {
@@ -822,6 +851,7 @@ mod tests {
             dhe_prime_bits: None,
             expected_sni: Some("wrong.example".to_string()),
             is_pqc_hybrid_kex: false,
+            pqc_kex_mode: sentinel_core::cipher_catalog::PqcKexMode::None,
             cert_status: CertCollectionStatus::Complete,
             certificates: vec![leaf_cert.clone(), inter_expired_ca, root_ca.clone()],
             tls13_cert_stub_note: None,
@@ -880,5 +910,147 @@ mod tests {
             .collect();
         assert_eq!(certbot_findings.len(), 1);
         assert!(certbot_findings[0].asset_name.contains("expired.example"));
+    }
+
+    #[test]
+    fn evaluates_pqc_hybrids_pure_mlkem_level1_mlkem512_and_pqc_certificates() {
+        use sentinel_core::cipher_catalog::{lookup_cipher, PqcKexMode};
+        use sentinel_core::tls_prober::CertCollectionStatus;
+
+        let engine = RulesEngine::load_embedded().unwrap();
+        let now_unix = 1_800_000_000;
+
+        let make_cert = |alg: &str, bits: u32, host: &str| PublicKeyInventory {
+            algorithm: alg.to_string(),
+            key_size_bits: Some(bits),
+            context_kind: KeyContextKind::X509Certificate,
+            chain_role: CertChainRole::Leaf,
+            sha256_fingerprint: Some(format!("fp-{alg}-{host}")),
+            public_key_sha256: Some(format!("pk-{alg}-{host}")),
+            signature_algorithm: Some(alg.to_string()),
+            common_name: Some(host.to_string()),
+            subject: Some(format!("CN={host}")),
+            issuer: Some("CN=PQC Root CA".to_string()),
+            not_before_unix: Some(now_unix - 86_400),
+            not_after_unix: Some(now_unix + 365 * 86_400),
+            not_before_rfc3339: Some("2026-01-01T00:00:00Z".to_string()),
+            not_after_rfc3339: Some("2028-01-01T00:00:00Z".to_string()),
+            san_dns_names: vec![host.to_string()],
+            ..Default::default()
+        };
+
+        for (group_code, group_name, mode, cert_alg, cert_bits) in [
+            (
+                0x11EB,
+                "SecP256r1MLKEM768",
+                PqcKexMode::Hybrid,
+                "ML-DSA-65",
+                15616,
+            ),
+            (
+                0x11ED,
+                "SecP384r1MLKEM1024",
+                PqcKexMode::Hybrid,
+                "SLH-DSA-SHA2-128s",
+                256,
+            ),
+            (0x0201, "MLKEM768", PqcKexMode::PurePqc, "ML-DSA-87", 20736),
+        ] {
+            let probe = TlsProbeSummary {
+                probe_label: "Primary TLS 1.3".to_string(),
+                negotiated_version_code: 0x0304,
+                negotiated_version: "TLS 1.3".to_string(),
+                cipher: lookup_cipher(0x1301),
+                negotiated_group: Some(group_name.to_string()),
+                negotiated_group_code: Some(group_code),
+                dhe_prime_bits: None,
+                expected_sni: Some("pqc.example".to_string()),
+                is_pqc_hybrid_kex: true,
+                pqc_kex_mode: mode,
+                cert_status: CertCollectionStatus::Complete,
+                certificates: vec![make_cert(cert_alg, cert_bits, "pqc.example")],
+                tls13_cert_stub_note: None,
+            };
+            let findings =
+                engine.evaluate_target_tls_probes_at("pqc.example:443", &[probe], now_unix);
+            assert!(
+                findings.is_empty(),
+                "expected zero findings for {group_name} + {cert_alg}, got {findings:?}"
+            );
+        }
+
+        // MLKEM512 (0x0200, NIST Quantum Level 1 < Level 3) must emit TLS-PQC-LEVEL1-MLKEM512 (LOW)
+        // and MUST NOT emit MISSING-PQC-HYBRID-KEX-TLS!
+        let mlkem512_probe = TlsProbeSummary {
+            probe_label: "Primary TLS 1.3".to_string(),
+            negotiated_version_code: 0x0304,
+            negotiated_version: "TLS 1.3".to_string(),
+            cipher: lookup_cipher(0x1301),
+            negotiated_group: Some("MLKEM512".to_string()),
+            negotiated_group_code: Some(0x0200),
+            dhe_prime_bits: None,
+            expected_sni: Some("lvl1.example".to_string()),
+            is_pqc_hybrid_kex: true,
+            pqc_kex_mode: PqcKexMode::PurePqc,
+            cert_status: CertCollectionStatus::Complete,
+            certificates: vec![make_cert("ML-DSA-44", 10496, "lvl1.example")],
+            tls13_cert_stub_note: None,
+        };
+        let lvl1_findings =
+            engine.evaluate_target_tls_probes_at("lvl1.example:443", &[mlkem512_probe], now_unix);
+        assert_eq!(lvl1_findings.len(), 1, "got {lvl1_findings:?}");
+        assert_eq!(lvl1_findings[0].finding_id, "TLS-PQC-LEVEL1-MLKEM512");
+        assert_eq!(lvl1_findings[0].severity, Severity::Low);
+        assert_eq!(lvl1_findings[0].nist_quantum_security_level, 1);
+    }
+
+    #[test]
+    fn self_signed_ca_served_as_leaf_gets_leaf_checks() {
+        use sentinel_core::cert_inspector::inspect_der_certificate_in_chain;
+        use sentinel_core::cipher_catalog::PqcKexMode;
+        use sentinel_testgen::{build_synthetic_x509_der, SyntheticCertSpec};
+
+        let engine = RulesEngine::load_embedded().unwrap();
+        let now_unix = 1_800_000_000; // ~2027-01-15 UTC
+
+        // Self-signed, `CA:TRUE`, RSA-1024, SHA-1, expired, presented by the server at index 0.
+        let der = build_synthetic_x509_der(&SyntheticCertSpec {
+            rsa_bits: 1024,
+            subject_cn: "legacy.example",
+            issuer_cn: "legacy.example",
+            not_before_utc: b"200101000000Z",
+            not_after_utc: b"210101000000Z",
+            is_ca: true,
+            san_dns_names: &[],
+            use_sha1_sig: true,
+        });
+        let served = inspect_der_certificate_in_chain(&der, 0).unwrap();
+        assert!(served.is_ca);
+        assert_eq!(served.chain_role, CertChainRole::Leaf);
+
+        let probe = TlsProbeSummary {
+            probe_label: "Primary".to_string(),
+            negotiated_version_code: 0x0303,
+            negotiated_version: "TLS 1.2".to_string(),
+            cipher: lookup_cipher(0xC02F),
+            negotiated_group: None,
+            negotiated_group_code: None,
+            dhe_prime_bits: None,
+            expected_sni: Some("other.example".to_string()),
+            is_pqc_hybrid_kex: false,
+            pqc_kex_mode: PqcKexMode::None,
+            cert_status: CertCollectionStatus::Complete,
+            certificates: vec![served],
+            tls13_cert_stub_note: None,
+        };
+        let findings =
+            engine.evaluate_target_tls_probes_at("other.example:443", &[probe], now_unix);
+        let has = |id: &str| findings.iter().any(|f| f.finding_id == id);
+
+        assert!(has("RSA-1024-KEY-OR-CERT"));
+        assert!(!has("CA-TRUST-WEAK-RSA-1024"));
+        assert!(has("CERT-EXPIRED"));
+        assert!(has("CERT-WEAK-SHA1-SIGNATURE"));
+        assert!(has("CERT-HOSTNAME-MISMATCH"));
     }
 }

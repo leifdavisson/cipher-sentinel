@@ -15,6 +15,66 @@ pub enum IpPolicy {
     /// while STILL blocking loopback (`127.0.0.0/8`, `::1`), link-local / cloud metadata (`169.254.0.0/16`, `fe80::/10`),
     /// unspecified, IPv4-embedding transition tunnels (`6to4`, `Teredo`, `NAT64`), and multicast.
     AllowEnterprisePrivate,
+    /// Local lab policy (`--allow-loopback`): everything `AllowEnterprisePrivate` permits, plus
+    /// loopback (`127.0.0.0/8`, `::1`) for services on the scanning host itself. Link-local and
+    /// cloud metadata endpoints stay blocked.
+    AllowEnterprisePrivateAndLoopback,
+}
+
+/// Cloud instance-metadata / platform endpoints outside `169.254.0.0/16` that are blocked under
+/// every policy: Azure WireServer `168.63.129.16`, Alibaba Cloud `100.100.100.200`.
+/// (AWS, GCP, Oracle and others use `169.254.169.254` / `192.0.0.192`, already blocked.)
+pub const fn is_cloud_metadata_v4(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    (o[0] == 168 && o[1] == 63 && o[2] == 129 && o[3] == 16)
+        || (o[0] == 100 && o[1] == 100 && o[2] == 100 && o[3] == 200)
+}
+
+/// AWS IPv6 instance-metadata endpoint `fd00:ec2::254`, blocked under every policy.
+pub const fn is_cloud_metadata_v6(v6: Ipv6Addr) -> bool {
+    let s = v6.segments();
+    s[0] == 0xFD00
+        && s[1] == 0x0EC2
+        && s[2] == 0
+        && s[3] == 0
+        && s[4] == 0
+        && s[5] == 0
+        && s[6] == 0
+        && s[7] == 0x0254
+}
+
+/// Why `ip` is refused under `policy`, worded for the operator, or `None` if it is allowed.
+/// Names the flag that would allow it, or says that no flag does.
+pub fn blocked_reason(ip: IpAddr, policy: IpPolicy) -> Option<&'static str> {
+    if is_safe_ip(ip, policy) {
+        return None;
+    }
+    let v4 = match ip {
+        IpAddr::V4(v4) => Some(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped(),
+    };
+    let is_loopback = match (v4, ip) {
+        (Some(v4), _) => v4.is_loopback(),
+        (None, IpAddr::V6(v6)) => v6.is_loopback(),
+        (None, IpAddr::V4(_)) => false,
+    };
+    let is_metadata_or_link_local = match (v4, ip) {
+        (Some(v4), _) => v4.is_link_local() || is_cloud_metadata_v4(v4),
+        (None, IpAddr::V6(v6)) => v6.is_unicast_link_local() || is_cloud_metadata_v6(v6),
+        (None, IpAddr::V4(_)) => false,
+    };
+    if is_metadata_or_link_local {
+        return Some("link-local or cloud metadata endpoint; never scanned");
+    }
+    if is_loopback {
+        return Some("loopback; pass --allow-loopback to scan services on this host");
+    }
+    if is_safe_ip(ip, IpPolicy::AllowEnterprisePrivate) {
+        return Some(
+            "private, CGNAT, ULA or lab range; pass --allow-private for RFC1918/CGNAT/ULA",
+        );
+    }
+    Some("reserved, multicast or IPv4-embedding transition range; never scanned")
 }
 
 /// Evaluates whether `ip` is provably safe to probe under `policy`.
@@ -39,8 +99,9 @@ pub fn is_safe_v4(v4: Ipv4Addr, policy: IpPolicy) -> bool {
     let is_ietf_protocol = o[0] == 192 && o[1] == 0 && o[2] == 0; // 192.0.0.0/24 (RFC 6890)
     let is_multicast_or_reserved = o[0] >= 224; // 224.0.0.0/4 + 240.0.0.0/4
 
-    if v4.is_loopback()
+    if (v4.is_loopback() && policy != IpPolicy::AllowEnterprisePrivateAndLoopback)
         || v4.is_link_local() // Blocks 169.254.169.254 cloud IMDS in ALL policies
+        || is_cloud_metadata_v4(v4) // Azure / Alibaba metadata in ALL policies
         || v4.is_broadcast()
         || is_this_net
         || is_ietf_protocol
@@ -53,7 +114,7 @@ pub fn is_safe_v4(v4: Ipv4Addr, policy: IpPolicy) -> bool {
         IpPolicy::PublicOnly => {
             !v4.is_private() && !is_cgnat && !v4.is_documentation() && !is_benchmark
         }
-        IpPolicy::AllowEnterprisePrivate => true,
+        IpPolicy::AllowEnterprisePrivate | IpPolicy::AllowEnterprisePrivateAndLoopback => true,
     }
 }
 
@@ -69,7 +130,8 @@ pub fn is_safe_v6(v6: Ipv6Addr, policy: IpPolicy) -> bool {
     let is_nat64 = seg[0] == 0x0064 && seg[1] == 0xFF9B; // 64:ff9b::/96 & 64:ff9b:1::/48 (embeds IPv4)
     let is_discard = seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0; // 100::/64
 
-    if v6.is_loopback()
+    if (v6.is_loopback() && policy != IpPolicy::AllowEnterprisePrivateAndLoopback)
+        || is_cloud_metadata_v6(v6) // AWS IPv6 IMDS in ALL policies
         || v6.is_unspecified()
         || v6.is_unicast_link_local()
         || is_multicast
@@ -83,7 +145,7 @@ pub fn is_safe_v6(v6: Ipv6Addr, policy: IpPolicy) -> bool {
 
     match policy {
         IpPolicy::PublicOnly => !is_ula && !is_doc_or_lab,
-        IpPolicy::AllowEnterprisePrivate => true,
+        IpPolicy::AllowEnterprisePrivate | IpPolicy::AllowEnterprisePrivateAndLoopback => true,
     }
 }
 
@@ -128,6 +190,74 @@ mod tests {
             IpPolicy::AllowEnterprisePrivate
         ));
     }
+
+    const ALL_POLICIES: [IpPolicy; 3] = [
+        IpPolicy::PublicOnly,
+        IpPolicy::AllowEnterprisePrivate,
+        IpPolicy::AllowEnterprisePrivateAndLoopback,
+    ];
+
+    #[test]
+    fn cloud_metadata_endpoints_blocked_under_every_policy() {
+        for ip in [
+            "169.254.169.254",
+            "168.63.129.16",
+            "100.100.100.200",
+            "fd00:ec2::254",
+            "::ffff:168.63.129.16",
+            "::ffff:100.100.100.200",
+        ] {
+            let ip: IpAddr = ip.parse().unwrap();
+            for policy in ALL_POLICIES {
+                assert!(!is_safe_ip(ip, policy), "{ip} allowed under {policy:?}");
+                assert_eq!(
+                    blocked_reason(ip, policy),
+                    Some("link-local or cloud metadata endpoint; never scanned")
+                );
+            }
+        }
+        // Neighbours of the metadata addresses are not caught by accident.
+        assert!(is_safe_ip(
+            "168.63.129.17".parse().unwrap(),
+            IpPolicy::PublicOnly
+        ));
+        assert!(is_safe_ip(
+            "100.100.100.201".parse().unwrap(),
+            IpPolicy::AllowEnterprisePrivate
+        ));
+        assert!(is_safe_ip(
+            "fd00:ec2::253".parse().unwrap(),
+            IpPolicy::AllowEnterprisePrivate
+        ));
+    }
+
+    #[test]
+    fn loopback_needs_allow_loopback_and_messages_name_the_right_flag() {
+        for ip in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+            let ip: IpAddr = ip.parse().unwrap();
+            assert!(!is_safe_ip(ip, IpPolicy::PublicOnly));
+            assert!(!is_safe_ip(ip, IpPolicy::AllowEnterprisePrivate));
+            assert!(is_safe_ip(ip, IpPolicy::AllowEnterprisePrivateAndLoopback));
+            // Even with --allow-private set, the hint is --allow-loopback, not --allow-private.
+            let reason = blocked_reason(ip, IpPolicy::AllowEnterprisePrivate).unwrap();
+            assert!(reason.contains("--allow-loopback"), "{reason}");
+            assert!(!reason.contains("--allow-private"), "{reason}");
+        }
+        let private: IpAddr = "10.1.2.3".parse().unwrap();
+        assert!(blocked_reason(private, IpPolicy::PublicOnly)
+            .unwrap()
+            .contains("--allow-private"));
+        assert_eq!(
+            blocked_reason(private, IpPolicy::AllowEnterprisePrivate),
+            None
+        );
+        let multicast: IpAddr = "239.1.1.1".parse().unwrap();
+        assert!(
+            blocked_reason(multicast, IpPolicy::AllowEnterprisePrivateAndLoopback)
+                .unwrap()
+                .contains("never scanned")
+        );
+    }
 }
 
 #[cfg(kani)]
@@ -148,6 +278,8 @@ mod kani_proofs {
         };
 
         let v4 = Ipv4Addr::new(a, b, c, d);
+        // Loopback is blocked under every policy except the explicit `--allow-loopback` one
+        // (covered with link-local/metadata by `prove_metadata_and_link_local_blocked_under_every_policy`).
         if a == 127 || (a == 169 && b == 254) || a == 0 || a >= 224 {
             assert!(!is_safe_ip(IpAddr::V4(v4), policy));
             let mapped = v4.to_ipv6_mapped();
@@ -186,5 +318,36 @@ mod kani_proofs {
         // Verify genuine global unicast 2606:4700::1 is permitted
         let global_v6 = Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111);
         assert!(is_safe_ip(IpAddr::V6(global_v6), IpPolicy::PublicOnly));
+    }
+
+    #[kani::proof]
+    fn prove_metadata_and_link_local_blocked_under_every_policy() {
+        let a: u8 = kani::any();
+        let b: u8 = kani::any();
+        let c: u8 = kani::any();
+        let d: u8 = kani::any();
+        let sel: u8 = kani::any();
+        let policy = match sel % 3 {
+            0 => IpPolicy::PublicOnly,
+            1 => IpPolicy::AllowEnterprisePrivate,
+            _ => IpPolicy::AllowEnterprisePrivateAndLoopback,
+        };
+
+        let v4 = Ipv4Addr::new(a, b, c, d);
+        let is_metadata_or_link_local = (a == 169 && b == 254)
+            || (a == 168 && b == 63 && c == 129 && d == 16)
+            || (a == 100 && b == 100 && c == 100 && d == 200);
+        if is_metadata_or_link_local || a == 0 || a >= 224 {
+            assert!(!is_safe_ip(IpAddr::V4(v4), policy));
+            assert!(!is_safe_ip(IpAddr::V6(v4.to_ipv6_mapped()), policy));
+        }
+
+        let aws_v6 = Ipv6Addr::new(0xFD00, 0x0EC2, 0, 0, 0, 0, 0, 0x0254);
+        assert!(!is_safe_ip(IpAddr::V6(aws_v6), policy));
+
+        // Loopback is reachable only under the explicit `--allow-loopback` policy.
+        if a == 127 && policy != IpPolicy::AllowEnterprisePrivateAndLoopback {
+            assert!(!is_safe_ip(IpAddr::V4(v4), policy));
+        }
     }
 }

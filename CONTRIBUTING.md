@@ -1,7 +1,7 @@
 # Contributing to Cipher Sentinel
 
 ## Prerequisites
-- [Rust](https://www.rust-lang.org/) (1.85+ stable)
+- [Rust](https://www.rust-lang.org/) (1.89+ stable)
 - [Kani Rust Verifier](https://github.com/model-checking/kani) (`cargo install --locked kani-verifier && cargo kani setup`)
 - [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) (`cargo install --locked cargo-deny`)
 - [cargo-vet](https://github.com/mozilla/cargo-vet) (`cargo install --locked cargo-vet`)

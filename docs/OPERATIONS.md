@@ -4,7 +4,7 @@
 
 | Mode | Max Connections / Target | What It Checks | Recommended Use |
 |------|--------------------------|----------------|-----------------|
-| `fast` | `1` | Sends one dual TLS 1.3/1.2 `ClientHello` (`X25519MLKEM768` + `X25519`, automatically completing single-connection [RFC 8446 §4.1.4](https://www.rfc-editor.org/rfc/rfc8446#section-4.1.4) `HelloRetryRequest` retries for FIPS `secp256r1`), inspects `ServerHello` cipher/PQC KEX, and extracts X.509 cert chain. | Production sweeps across sensitive load balancers, `/24` subnets, and appliances. |
+| `fast` | `1` | Sends one dual TLS 1.3/1.2 `ClientHello` (`X25519MLKEM768` + `X25519`, automatically completing single-connection [RFC 8446 §4.1.4](https://www.rfc-editor.org/rfc/rfc8446#section-4.1.4) `HelloRetryRequest` retries across `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `MLKEM512/768/1024`, `secp256r1`, and `secp384r1`), inspects `ServerHello` cipher/PQC KEX, and extracts X.509 cert chain. | Production sweeps across sensitive load balancers, `/24` subnets, and appliances. |
 | `audit` | `3` | Everything in `fast` + dedicated TLS 1.2 `TLS_RSA_WITH_*` static-RSA acceptance probe + unauthenticated [OpenSSH](https://www.openssh.com/) `KEXINIT` probe (on port 22, `--ssh`, or `ssh://host[:port]` targets). | Routine compliance & post-quantum readiness baselines. |
 | `extensive` | `<= 12` | Everything in `audit` + per-category weak cipher sweeps (`SSLv3`, `TLS 1.0`, `TLS 1.1`, `NULL`, `EXPORT`, `RC4`, `3DES`, `DHE`, `CBC`, `STATIC_RSA`). | Deep decommissioning audits to verify legacy ciphers are disabled. |
 
@@ -34,10 +34,10 @@ By default (when `--fail-on` is omitted), `sentinel scan` operates in **report-o
 
 | Exit Code | Meaning | Output Written? |
 |:---------:|---------|:---------------:|
-| `0` | Scan completed; `--fail-on` omitted OR zero findings `>=` threshold and all targets completed. | Yes |
+| `0` | Scan completed; `--fail-on` omitted (and at least one target or local asset was scanned) OR zero findings `>=` threshold and all targets completed. | Yes |
 | `1` | Policy threshold violation (`>= 1` finding met or exceeded `--fail-on` severity). | **Yes** (flushed before exit) |
 | `2` | CLI argument or TOML configuration file error. | No |
-| `3` | Operational / incomplete scan error (I/O error, or `--fail-on` active when `>= 1` target failed/blocked/truncated without a prior exit-`1` finding). | **Yes** (unless write itself failed) |
+| `3` | Operational / incomplete scan error (I/O error, `--fail-on` active when `>= 1` target failed/blocked/truncated without a prior exit-`1` finding, or without `--fail-on` when zero requested network targets could be scanned and zero local assets were found). | **Yes** (unless write itself failed) |
 
 ---
 

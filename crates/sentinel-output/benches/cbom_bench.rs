@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use chrono::Utc;
 use sentinel_core::cert_inspector::inspect_der_certificate_in_chain;
-use sentinel_core::cipher_catalog::lookup_cipher;
+use sentinel_core::cipher_catalog::{lookup_cipher, PqcKexMode};
 use sentinel_core::ssh_prober::SshProbeSummary;
 use sentinel_core::tls_prober::{CertCollectionStatus, TlsProbeSummary};
 use sentinel_output::cbom::render_cbom_json;
@@ -43,6 +43,7 @@ fn main() {
         dhe_prime_bits: None,
         expected_sni: Some("test.sentinel.internal".to_string()),
         is_pqc_hybrid_kex: true,
+        pqc_kex_mode: PqcKexMode::Hybrid,
         cert_status: CertCollectionStatus::Complete,
         certificates: vec![cert.clone()],
         tls13_cert_stub_note: None,
@@ -57,6 +58,7 @@ fn main() {
         dhe_prime_bits: None,
         expected_sni: Some("test.sentinel.internal".to_string()),
         is_pqc_hybrid_kex: false,
+        pqc_kex_mode: PqcKexMode::None,
         cert_status: CertCollectionStatus::Complete,
         certificates: vec![cert],
         tls13_cert_stub_note: None,

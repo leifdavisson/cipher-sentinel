@@ -98,8 +98,10 @@ fn detects_local_pkcs1_combined_pem_and_symlinks_and_blocks_ssrf_imds() {
         timeout_ms: 1000,
         concurrency: 2,
         allow_private: true,
+        allow_loopback: false,
         probe_ssh: false,
         quiet: true,
+        max_connections_per_ip: None,
     };
 
     let report = execute_scan(&cfg).unwrap();
@@ -114,6 +116,24 @@ fn detects_local_pkcs1_combined_pem_and_symlinks_and_blocks_ssrf_imds() {
             .unwrap_or_default()
             .contains("Blocked by provable IP safety policy"));
     }
+    // With --allow-private already set, the hints must not suggest --allow-private again.
+    let imds_note = report.target_outcomes[0]
+        .skipped_or_error
+        .as_deref()
+        .unwrap();
+    assert!(imds_note.contains("cloud metadata"), "{imds_note}");
+    let loopback_note = report.target_outcomes[1]
+        .skipped_or_error
+        .as_deref()
+        .unwrap();
+    assert!(
+        loopback_note.contains("--allow-loopback"),
+        "{loopback_note}"
+    );
+    assert!(
+        !loopback_note.contains("--allow-private"),
+        "{loopback_note}"
+    );
 
     // SSH 1024-bit + id_rsa_1024.key + haproxy_combined.pem's 1024-bit key = 3 CRITICAL RSA-1024 findings!
     let crit_1024: Vec<_> = report
