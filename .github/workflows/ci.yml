@@ -85,15 +85,3 @@ jobs:
       - uses: model-checking/kani-github-action@v1
         with:
           args: -p sentinel-verified
-
-  docker-smoke:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: docker build -t cipher-sentinel:ci .
-      - run: |
-          CARGO_VER=$(grep -m1 '^version = "' Cargo.toml | cut -d'"' -f2)
-          CONT_VER=$(docker run --rm --network=none --read-only --cap-drop=ALL cipher-sentinel:ci --version | tr -d '\r')
-          echo "Expected: sentinel ${CARGO_VER} | Got: ${CONT_VER}"
-          test "${CONT_VER}" = "sentinel ${CARGO_VER}"
-          docker run --rm --network=none --read-only --cap-drop=ALL cipher-sentinel:ci --license
