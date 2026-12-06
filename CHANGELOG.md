@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **A silent server no longer uses the whole connection budget:** A server that accepts the TCP connection but never answers (tarpit, stuck service, wrong protocol behind a load balancer) was retried and then hit with every follow-up probe, each waiting out the full timeout: in `extensive` mode 10+ connections and about 30 s per target. After the first probe gets no reply the target now stops (1 connection, one timeout). The status says what happened, `timed out: server accepted the TCP connection but sent no reply within N ms` (new `NetShellError::NoReplyTimeout`), instead of `post-connect handshake rejection: ... closed or timed out: Resource temporarily unavailable`. The same wording applies to silent SSH servers.
+
 ## [0.1.0-beta.1] - 2026-12-05
 
 ### Added

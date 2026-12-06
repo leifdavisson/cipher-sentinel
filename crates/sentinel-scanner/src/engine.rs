@@ -433,6 +433,7 @@ fn scan_target_with_pacer(
     let mut skipped_or_error = None;
     let mut answered_safe_addr: Option<SafeSocketAddr> = None;
     let mut connect_timeouts: u8 = 0;
+    let mut server_silent = false;
 
     if is_ssh {
         let payload = build_ssh_probe_payload();
@@ -550,6 +551,14 @@ fn scan_target_with_pacer(
                     }
                     break;
                 }
+                Err(e) if e.is_silent_server() => {
+                    // Accepted but silent: retries and follow-up probes would each wait out the
+                    // same timeout, so stop here instead of spending the whole budget.
+                    answered_safe_addr = Some(cand);
+                    server_silent = true;
+                    skipped_or_error = Some(e.to_string());
+                    break;
+                }
                 Err(NetShellError::PostConnectIo(io_err)) => {
                     answered_safe_addr = Some(cand);
                     skipped_or_error = Some(format!("post-connect handshake rejection: {io_err}"));
@@ -593,6 +602,19 @@ fn scan_target_with_pacer(
             skipped_or_error,
         };
     };
+
+    if server_silent {
+        return TargetScanOutcome {
+            target: req.raw_target.to_string(),
+            resolved_ip: Some(reachable_addr.as_socket_addr().ip().to_string()),
+            answered_addr: Some(reachable_addr.as_socket_addr().to_string()),
+            connections_used: budget.issued(),
+            max_connection_budget: budget.mode().max_connections(),
+            tls_probes,
+            ssh_probe,
+            skipped_or_error,
+        };
+    }
 
     if req.mode == ScanMode::Audit {
         let static_rsa_group = &EXTENSIVE_PROBE_CATALOG[0];
