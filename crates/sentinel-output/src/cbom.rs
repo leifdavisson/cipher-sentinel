@@ -177,17 +177,17 @@ fn classify_kex_or_group(name: &str) -> AlgoClassification {
                 ("X25519", "key-agree", "X25519", 0),
             ],
         },
-        "ML-KEM-512" => AlgoClassification {
+        "ML-KEM-512" | "MLKEM512" => AlgoClassification {
             primitive: "kem",
             qlevel: 1,
             hybrid_constituents: &[],
         },
-        "ML-KEM-768" => AlgoClassification {
+        "ML-KEM-768" | "MLKEM768" => AlgoClassification {
             primitive: "kem",
             qlevel: 3,
             hybrid_constituents: &[],
         },
-        "ML-KEM-1024" => AlgoClassification {
+        "ML-KEM-1024" | "MLKEM1024" => AlgoClassification {
             primitive: "kem",
             qlevel: 5,
             hybrid_constituents: &[],
@@ -598,6 +598,22 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pure_mlkem_groups_are_kem_with_their_nist_level_in_both_spellings() {
+        // `cipher_catalog` names the draft-ietf-tls-mlkem groups `MLKEM512/768/1024`.
+        for (names, level) in [
+            (["MLKEM512", "ML-KEM-512"], 1),
+            (["MLKEM768", "ML-KEM-768"], 3),
+            (["MLKEM1024", "ML-KEM-1024"], 5),
+        ] {
+            for name in names {
+                let cls = classify_kex_or_group(name);
+                assert_eq!(cls.primitive, "kem", "{name}");
+                assert_eq!(cls.qlevel, level, "{name}");
+            }
+        }
+    }
     use chrono::Utc;
     use sentinel_core::cert_inspector::{KeyContextKind, PublicKeyInventory};
     use sentinel_core::ssh_prober::SshProbeSummary;

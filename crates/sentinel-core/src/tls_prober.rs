@@ -80,6 +80,23 @@ const DEFAULT_DUAL_CIPHERS: &[u16] = &[
     0xC013, 0xC014, 0x009E, 0x009F, 0x0033, 0x0039, 0x009C, 0x009D, 0x002F, 0x0035, 0x000A,
 ];
 
+/// `supported_groups` of the primary probe's ClientHello1 AND of its HelloRetryRequest
+/// ClientHello2 (RFC 8446 §4.1.2 forbids changing it between the two).
+///
+/// Key shares are sent only for X25519MLKEM768, X25519 and secp256r1. The remaining groups are
+/// advertised without key shares: a server that supports only those answers with a
+/// HelloRetryRequest naming the group, which is enough to inventory its PQC posture.
+const PRIMARY_SUPPORTED_GROUPS: &[u16] = &[
+    GROUP_X25519_MLKEM768,
+    GROUP_X25519,
+    GROUP_SECP256R1,
+    GROUP_SECP384R1,
+    0x11EB, // SecP256r1MLKEM768 (RFC 10024)
+    0x11ED, // SecP384r1MLKEM1024 (RFC 10024)
+    0x0201, // MLKEM768 (draft-ietf-tls-mlkem)
+    0x0202, // MLKEM1024 (draft-ietf-tls-mlkem)
+];
+
 const DEFAULT_SIG_ALGS: &[u16] = &[
     0x0403, // ecdsa_secp256r1_sha256
     0x0503, // ecdsa_secp384r1_sha384
@@ -124,18 +141,7 @@ impl PreparedTlsProbe {
             cipher_suites: DEFAULT_DUAL_CIPHERS,
             sni,
             supported_versions: &[0x0304, 0x0303, 0x0302, 0x0301],
-            supported_groups: &[
-                GROUP_X25519_MLKEM768,
-                GROUP_X25519,
-                GROUP_SECP256R1,
-                GROUP_SECP384R1,
-                // Advertised without key shares: a server that only supports these answers with a
-                // HelloRetryRequest naming the group, which is enough to inventory its PQC posture.
-                0x11EB, // SecP256r1MLKEM768 (RFC 10024)
-                0x11ED, // SecP384r1MLKEM1024 (RFC 10024)
-                0x0201, // MLKEM768
-                0x0202, // MLKEM1024
-            ],
+            supported_groups: PRIMARY_SUPPORTED_GROUPS,
             signature_algorithms: DEFAULT_SIG_ALGS,
             key_shares: &key_shares,
             cookie: None,
@@ -251,12 +257,9 @@ impl PreparedTlsProbe {
             cipher_suites: DEFAULT_DUAL_CIPHERS,
             sni: self.expected_sni.as_deref(),
             supported_versions: &[0x0304, 0x0303, 0x0302, 0x0301],
-            supported_groups: &[
-                GROUP_X25519_MLKEM768,
-                GROUP_X25519,
-                GROUP_SECP256R1,
-                GROUP_SECP384R1,
-            ],
+            // RFC 8446 §4.1.2: ClientHello2 repeats ClientHello1 except key_share (and cookie,
+            // padding, early_data, pre_shared_key), so the group list must be identical.
+            supported_groups: PRIMARY_SUPPORTED_GROUPS,
             signature_algorithms: DEFAULT_SIG_ALGS,
             key_shares: &key_shares,
             cookie: sh.hrr_cookie.as_deref(),
@@ -575,6 +578,58 @@ mod pqc_offer_tests {
             0x11EC, 0x001D, 0x0017, 0x0018, 0x11EB, 0x11ED, 0x0201, 0x0202,
         ]);
         assert!(contains(&probe.client_hello_record, &groups));
+    }
+
+    /// `supported_groups` extension bytes: type `0x000a`, ext length, list length, groups.
+    fn supported_groups_ext(groups: &[u16]) -> Vec<u8> {
+        let list = be(groups);
+        let mut ext = vec![0x00, 0x0a];
+        ext.extend_from_slice(&((list.len() + 2) as u16).to_be_bytes());
+        ext.extend_from_slice(&(list.len() as u16).to_be_bytes());
+        ext.extend_from_slice(&list);
+        ext
+    }
+
+    /// A synthetic TLS 1.3 HelloRetryRequest selecting `group`.
+    fn hrr_record(group: u16) -> TlsRecord {
+        const HRR_RANDOM: [u8; 32] = [
+            0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11, 0xBE, 0x1D, 0x8C, 0x02, 0x1E, 0x65,
+            0xB8, 0x91, 0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB, 0x8C, 0x5E, 0x07, 0x9E, 0x09, 0xE2,
+            0xC8, 0xA8, 0x33, 0x9C,
+        ];
+        let mut exts = vec![0x00, 0x2b, 0x00, 0x02, 0x03, 0x04]; // supported_versions: TLS 1.3
+        exts.extend_from_slice(&[0x00, 0x33, 0x00, 0x02]); // key_share: selected_group
+        exts.extend_from_slice(&group.to_be_bytes());
+        let mut body = vec![0x03, 0x03];
+        body.extend_from_slice(&HRR_RANDOM);
+        body.extend_from_slice(&[0x00, 0x13, 0x01, 0x00]); // no session id, TLS_AES_128_GCM_SHA256, null
+        body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+        body.extend_from_slice(&exts);
+        let mut hs = vec![0x02];
+        hs.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+        hs.extend_from_slice(&body);
+        TlsRecord {
+            content_type: 0x16,
+            legacy_version: 0x0303,
+            payload: hs,
+        }
+    }
+
+    #[test]
+    fn hrr_client_hello2_repeats_the_client_hello1_group_list() {
+        // RFC 8446 §4.1.2: only key_share (and cookie etc.) may change in ClientHello2.
+        let probe = PreparedTlsProbe::new_primary_pqc_probe(Some("example.test")).unwrap();
+        let ext = supported_groups_ext(PRIMARY_SUPPORTED_GROUPS);
+        assert!(contains(&probe.client_hello_record, &ext));
+        for group in [GROUP_SECP256R1, GROUP_X25519, GROUP_X25519_MLKEM768] {
+            let ch2 = probe
+                .build_hrr_client_hello2(&[hrr_record(group)])
+                .expect("ClientHello2 for a group we hold a key for");
+            assert!(
+                contains(&ch2, &ext),
+                "ClientHello2 for group {group:#06x} changed supported_groups"
+            );
+        }
     }
 
     #[test]
