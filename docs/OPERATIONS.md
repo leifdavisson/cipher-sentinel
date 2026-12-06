@@ -24,7 +24,7 @@
    - Once `Certificate` is collected, `sentinel` closes the TCP socket (`Shutdown::Both`) as an **intentional early probe exit** prior to `ClientFinished`, never transmitting an unencrypted TLS 1.2 `close_notify` alert into an active TLS 1.3 cipher state.
 4. **Bounded Multi-Target Concurrency (`--concurrency` / `-j`) & Subnet Caps (`--targets-file` / `--max-hosts`):**
    - Multiple network targets—including newline/comment-aware `--targets-file <path>` (`-T`) inventories and IPv4/IPv6 CIDR blocks (`10.0.0.0/24`, `[3fff:0abc::]/120:8443`)—are expanded under a [Kani](https://github.com/model-checking/kani)-proved host ceiling (`--max-hosts <1..=4096>`, default `256`, rejecting accidental `/8` or `/64` typos with exit code `2` before allocating).
-   - Targets are scanned across a bounded `std::thread::scope` worker pool (`--concurrency <1..=32>`, default `4`, preserving input target order) coordinated by a shared global `RateLimiter` (`--max-rps`) and a `40ms` per-IP burst spacer so virtual hosts sharing one IP do not trip upstream connection rate limits. Pass `-j 1` for strictly sequential execution.
+   - Targets are scanned across a bounded `std::thread::scope` worker pool (`--concurrency <1..=32>`, default `4`, preserving input target order) coordinated by a shared global `RateLimiter` (`--max-rps`) and a `40ms` per-IP burst spacer so virtual hosts sharing one IP do not trip upstream connection rate limits. When scanning multiple targets (`> 1`), `sentinel` prints periodic progress lines to `stderr` (keeping `stdout` strictly clean for JSON/CBOM/SARIF pipes); pass `--quiet` (`-q`) to silence `stderr` progress or `-j 1` for strictly sequential execution.
 
 ---
 

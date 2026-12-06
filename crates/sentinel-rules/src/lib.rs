@@ -332,27 +332,28 @@ impl RulesEngine {
         }
 
         // 4. Target-level PQC Hybrid KEX check across all succeeded TLS probes
-        if !probes.is_empty() && probes.iter().all(|p| !p.is_pqc_hybrid_kex) {
-            let best_probe = probes
+        if probes.iter().all(|p| !p.is_pqc_hybrid_kex) {
+            if let Some(best_probe) = probes
                 .iter()
                 .find(|p| p.probe_label.starts_with("Primary"))
                 .or_else(|| probes.iter().max_by_key(|p| p.negotiated_version_code))
-                .unwrap();
-            let group_desc = best_probe
-                .negotiated_group
-                .as_deref()
-                .unwrap_or("non-PQC-KEX");
-            findings.push(self.build_finding(FindingSpec {
-                finding_id: "MISSING-PQC-HYBRID-KEX-TLS",
-                location: target,
-                line: None,
-                asset_name: &format!("{} ({group_desc})", best_probe.negotiated_version),
-                primitive: "key-agree",
-                key_size_bits: Some(256),
-                qlevel: 0,
-                classical: 128,
-                extra_note: best_probe.tls13_cert_stub_note.as_deref(),
-            }));
+            {
+                let group_desc = best_probe
+                    .negotiated_group
+                    .as_deref()
+                    .unwrap_or("non-PQC-KEX");
+                findings.push(self.build_finding(FindingSpec {
+                    finding_id: "MISSING-PQC-HYBRID-KEX-TLS",
+                    location: target,
+                    line: None,
+                    asset_name: &format!("{} ({group_desc})", best_probe.negotiated_version),
+                    primitive: "key-agree",
+                    key_size_bits: Some(256),
+                    qlevel: 0,
+                    classical: 128,
+                    extra_note: best_probe.tls13_cert_stub_note.as_deref(),
+                }));
+            }
         }
 
         // 5. Consolidate certificate findings per `(target, sha256_fingerprint)` & check leaf SAN hostname

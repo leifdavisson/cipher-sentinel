@@ -69,6 +69,7 @@ fn ssh_rfc4253_pre_banner_lines_across_tcp_writes_do_not_break_early() {
         concurrency: 2,
         allow_private: true,
         probe_ssh: true,
+        quiet: true,
     };
     let report = execute_scan(&cfg).unwrap();
     assert_eq!(report.target_outcomes.len(), 1);
@@ -188,6 +189,7 @@ fn concurrent_torture_servers_stay_time_and_memory_bounded() {
         concurrency: 16,
         allow_private: true,
         probe_ssh: false,
+        quiet: true,
     };
 
     let report = execute_scan(&cfg).unwrap();

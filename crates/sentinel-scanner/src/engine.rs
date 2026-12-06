@@ -45,6 +45,7 @@ pub struct ScanJobConfig {
     pub concurrency: usize,
     pub allow_private: bool,
     pub probe_ssh: bool,
+    pub quiet: bool,
 }
 
 impl Default for ScanJobConfig {
@@ -58,6 +59,7 @@ impl Default for ScanJobConfig {
             concurrency: 4,
             allow_private: false,
             probe_ssh: false,
+            quiet: false,
         }
     }
 }
@@ -196,28 +198,60 @@ pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, sentinel_rules
         rules: &rules,
     };
 
-    if config.targets.len() <= 1 || worker_count == 1 {
-        for raw_target in &config.targets {
+    let scan_start = Instant::now();
+    let total_targets = config.targets.len();
+    let emit_progress = !config.quiet && total_targets > 1;
+    let progress_step = (total_targets / 4).clamp(8, 32);
+
+    if emit_progress {
+        eprintln!(
+            "[sentinel] Scanning {total_targets} network targets (mode={:?}, concurrency={worker_count}, max_rps={})...",
+            config.mode,
+            config.max_rps.clamp(1, 100)
+        );
+    }
+
+    if total_targets <= 1 || worker_count == 1 {
+        for (i, raw_target) in config.targets.iter().enumerate() {
             let (outcome, target_findings) = scan_single_network_target(raw_target, &worker_cfg);
             target_outcomes.push(outcome);
             findings.extend(target_findings);
+            let done = i + 1;
+            if emit_progress && (done.is_multiple_of(progress_step) || done == total_targets) {
+                eprintln!(
+                    "[sentinel] Progress: {done}/{total_targets} targets complete ({:.1}s)",
+                    scan_start.elapsed().as_secs_f64()
+                );
+            }
         }
     } else {
         // Bounded std::thread::scope worker pool preserving exact input target ordering
         type WorkerSlot = Option<(TargetScanOutcome, Vec<Finding>)>;
         let next_idx = AtomicUsize::new(0);
-        let slots: Mutex<Vec<WorkerSlot>> = Mutex::new(vec![None; config.targets.len()]);
+        let completed_count = AtomicUsize::new(0);
+        let slots: Mutex<Vec<WorkerSlot>> = Mutex::new(vec![None; total_targets]);
 
         thread::scope(|s| {
             for _ in 0..worker_count {
                 s.spawn(|| loop {
                     let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                    if idx >= config.targets.len() {
+                    if idx >= total_targets {
                         break;
                     }
                     let res = scan_single_network_target(&config.targets[idx], &worker_cfg);
                     let mut guard = slots.lock().unwrap_or_else(|e| e.into_inner());
                     guard[idx] = Some(res);
+                    drop(guard);
+
+                    let done = completed_count.fetch_add(1, Ordering::Relaxed) + 1;
+                    if emit_progress
+                        && (done.is_multiple_of(progress_step) || done == total_targets)
+                    {
+                        eprintln!(
+                            "[sentinel] Progress: {done}/{total_targets} targets complete ({:.1}s)",
+                            scan_start.elapsed().as_secs_f64()
+                        );
+                    }
                 });
             }
         });

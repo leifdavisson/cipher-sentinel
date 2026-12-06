@@ -53,6 +53,30 @@ ssh://127.0.0.5/32
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let stderr_txt = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr_txt.contains("7/7"),
+        "expected multi-target stderr progress summary, got: {stderr_txt}"
+    );
+
+    // Verify `--quiet` (`-q`) suppresses stderr progress lines cleanly
+    let quiet_out = Command::new(sentinel_bin())
+        .args([
+            "scan",
+            "-T",
+            targets_path.to_str().unwrap(),
+            "-q",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(quiet_out.status.code(), Some(0));
+    assert!(
+        quiet_out.stderr.is_empty(),
+        "expected empty stderr under -q, got: {}",
+        String::from_utf8_lossy(&quiet_out.stderr)
+    );
 
     let parsed: Value = serde_json::from_str(&fs::read_to_string(&out_json).unwrap()).unwrap();
     let outcomes = parsed["target_outcomes"].as_array().unwrap();
