@@ -160,9 +160,23 @@ fn render_terminal_report_raw(report: &ScanReport) -> String {
         "--- Findings & Remediation Breadcrumbs ({}) ---",
         report.findings.len()
     );
-    if report.findings.is_empty() {
+    let unscanned = report.unscanned_target_count();
+    let total_targets = report.target_outcomes.len();
+    if report.findings.is_empty() && unscanned > 0 {
+        let _ = writeln!(
+            out,
+            "No findings, but {unscanned} of {total_targets} network target(s) could not be scanned (see Status above). This is not a clean result."
+        );
+    } else if report.findings.is_empty() {
         let _ = writeln!(out, "No cryptographic policy findings detected.");
     } else {
+        if unscanned > 0 {
+            let _ = writeln!(
+                out,
+                "Note: {unscanned} of {total_targets} network target(s) could not be scanned (see Status above); their findings are missing."
+            );
+            let _ = writeln!(out);
+        }
         for (i, f) in report.findings.iter().enumerate() {
             let loc_display = match f.line {
                 Some(ln) => format!("{}:{ln}", f.location),
@@ -193,6 +207,56 @@ fn render_terminal_report_raw(report: &ScanReport) -> String {
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use sentinel_scanner::engine::TargetScanOutcome;
+
+    fn report_with(outcomes: Vec<TargetScanOutcome>) -> ScanReport {
+        ScanReport {
+            scanned_at: Utc::now(),
+            mode: "fast".to_string(),
+            target_outcomes: outcomes,
+            local_discoveries: Vec::new(),
+            local_skipped: Vec::new(),
+            local_permission_denied_count: 0,
+            findings: Vec::new(),
+        }
+    }
+
+    fn unreachable(target: &str) -> TargetScanOutcome {
+        TargetScanOutcome {
+            target: target.to_string(),
+            resolved_ip: None,
+            answered_addr: None,
+            connections_used: 1,
+            max_connection_budget: 10,
+            tls_probes: Vec::new(),
+            ssh_probe: None,
+            skipped_or_error: Some("connect timed out".to_string()),
+        }
+    }
+
+    #[test]
+    fn unscanned_targets_are_never_reported_as_no_findings() {
+        let report = report_with(vec![unreachable("10.0.0.9:443")]);
+        assert!(report.nothing_was_scanned());
+        let text = render_terminal_report(&report);
+        assert!(!text.contains("No cryptographic policy findings detected."));
+        assert!(text.contains("1 of 1 network target(s) could not be scanned"));
+        assert!(text.contains("This is not a clean result."));
+    }
+
+    #[test]
+    fn empty_report_without_failures_still_says_no_findings() {
+        let report = report_with(Vec::new());
+        assert!(!report.nothing_was_scanned());
+        let text = render_terminal_report(&report);
+        assert!(text.contains("No cryptographic policy findings detected."));
+    }
 }
 
 #[cfg(test)]
