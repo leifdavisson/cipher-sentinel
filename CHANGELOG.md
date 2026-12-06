@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Post-quantum-only TLS servers no longer fail the handshake:** The primary probe now offers the [ML-DSA](https://datatracker.ietf.org/doc/draft-ietf-tls-mldsa/) signature schemes (`mldsa65` `0x0905`, `mldsa44` `0x0904`, `mldsa87` `0x0906`) and advertises the remaining [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html) hybrids (`SecP256r1MLKEM768` `0x11EB`, `SecP384r1MLKEM1024` `0x11ED`) and pure ML-KEM (`MLKEM768` `0x0201`, `MLKEM1024` `0x0202`) without extra key shares. Servers with ML-DSA certificates, or that accept only one of these groups, previously answered `handshake_failure` (alert 40) and were reported with no inventory; they now report TLS 1.3, the negotiated group and `is_pqc_hybrid_kex = true`. Pure ML-KEM is counted as post-quantum too (`cipher_catalog::is_pqc_kex_group`). Certificates from servers that pick a group without a key share are still not decrypted (`StubPending`). Still one TCP connection per primary probe.
+
 ## [0.1.0-beta.1] - 2026-12-05
 
 ### Added
