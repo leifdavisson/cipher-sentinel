@@ -220,7 +220,18 @@ struct CbomBuilder {
     components: Vec<CbomComponent>,
     alg_cache: HashMap<AlgoCacheKey, String>,
     cert_cache: HashMap<String, String>,
+    key_cache: HashMap<String, String>,
     idx: usize,
+}
+
+struct RelatedKeySpec<'a> {
+    cache_key: Option<String>,
+    prefix: &'static str,
+    name: String,
+    description: Option<String>,
+    mat_type: &'a str,
+    size: Option<u32>,
+    alg_ref: String,
 }
 
 impl CbomBuilder {
@@ -229,8 +240,41 @@ impl CbomBuilder {
             components: Vec::new(),
             alg_cache: HashMap::new(),
             cert_cache: HashMap::new(),
+            key_cache: HashMap::new(),
             idx: 1,
         }
+    }
+
+    fn emit_related_material(&mut self, spec: RelatedKeySpec<'_>) -> String {
+        if let Some(k) = &spec.cache_key {
+            if let Some(existing_ref) = self.key_cache.get(k) {
+                return existing_ref.clone();
+            }
+        }
+        let bom_ref = format!("{}-{}", spec.prefix, self.idx);
+        self.idx += 1;
+        self.components.push(CbomComponent {
+            r#type: "cryptographic-asset",
+            bom_ref: bom_ref.clone(),
+            name: spec.name,
+            description: spec.description,
+            crypto_properties: CryptoProperties {
+                asset_type: "related-crypto-material".to_string(),
+                oid: None,
+                algorithm_properties: None,
+                certificate_properties: None,
+                related_crypto_material_properties: Some(RelatedCryptoMaterialProperties {
+                    r#type: spec.mat_type.to_string(),
+                    size: spec.size,
+                    algorithm_ref: Some(spec.alg_ref),
+                }),
+                protocol_properties: None,
+            },
+        });
+        if let Some(k) = spec.cache_key {
+            self.key_cache.insert(k, bom_ref.clone());
+        }
+        bom_ref
     }
 
     fn emit_algo(
@@ -319,12 +363,7 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
             }
 
             for cert in &probe.certificates {
-                let cert_dedup_key = cert.sha256_fingerprint.clone().unwrap_or_else(|| {
-                    format!(
-                        "{}:{}:{:?}:{:?}",
-                        target.target, cert.algorithm, cert.key_size_bits, cert.subject
-                    )
-                });
+                let cert_dedup_key = cert.dedup_key();
                 if let Some(existing_cert_ref) = b.cert_cache.get(&cert_dedup_key) {
                     if !proto_refs.contains(existing_cert_ref) {
                         proto_refs.push(existing_cert_ref.clone());
@@ -345,25 +384,19 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
                     pk_qlevel,
                 );
 
-                let spki_key_ref = format!("crypto-key-{}", b.idx);
-                b.idx += 1;
-                b.components.push(CbomComponent {
-                    r#type: "cryptographic-asset",
-                    bom_ref: spki_key_ref.clone(),
+                let pk_cache_key = cert
+                    .public_key_sha256
+                    .as_ref()
+                    .map(|pk_fp| format!("public-key:{pk_fp}"))
+                    .or_else(|| Some(format!("public-key:{cert_dedup_key}")));
+                let spki_key_ref = b.emit_related_material(RelatedKeySpec {
+                    cache_key: pk_cache_key,
+                    prefix: "crypto-key",
                     name: format!("{} Public Key ({})", cert.algorithm, target.target),
                     description: None,
-                    crypto_properties: CryptoProperties {
-                        asset_type: "related-crypto-material".to_string(),
-                        oid: None,
-                        algorithm_properties: None,
-                        certificate_properties: None,
-                        related_crypto_material_properties: Some(RelatedCryptoMaterialProperties {
-                            r#type: "public-key".to_string(),
-                            size: cert.key_size_bits,
-                            algorithm_ref: Some(spki_alg_ref),
-                        }),
-                        protocol_properties: None,
-                    },
+                    mat_type: "public-key",
+                    size: cert.key_size_bits,
+                    alg_ref: spki_alg_ref,
                 });
 
                 let sig_alg_ref = cert.signature_algorithm.as_ref().map(|sig_name| {
@@ -496,13 +529,17 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
         }
     }
 
-    // 3. Export local cryptographic file discoveries
+    // 3. Export local cryptographic file discoveries (deduplicating repeated keys/certs by fingerprint)
     for local in &report.local_discoveries {
+        let loc_desc = match local.line {
+            Some(ln) => format!("{}:{ln}", local.path),
+            None => local.path.clone(),
+        };
         let (prim, qlevel) = classify_public_key_primitive(&local.key_info.algorithm);
         let param = local.key_info.key_size_bits.map(|bits| bits.to_string());
         let alg_ref = b.emit_algo(
             local.key_info.algorithm.clone(),
-            Some(format!("{} algorithm at {}", local.asset_kind, local.path)),
+            Some(format!("{} algorithm at {loc_desc}", local.asset_kind)),
             prim,
             param,
             qlevel,
@@ -517,25 +554,20 @@ pub fn render_cbom_json(report: &ScanReport) -> Result<String, serde_json::Error
             Some(bits) => format!("{}-{bits}", local.key_info.algorithm),
             None => format!("{} (size unknown)", local.key_info.algorithm),
         };
-        let mat_ref = format!("crypto-local-{}", b.idx);
-        b.idx += 1;
-        b.components.push(CbomComponent {
-            r#type: "cryptographic-asset",
-            bom_ref: mat_ref,
+        let cache_key = local
+            .key_info
+            .public_key_sha256
+            .as_ref()
+            .or(local.key_info.sha256_fingerprint.as_ref())
+            .map(|fp| format!("{mat_type}:{fp}"));
+        let _ = b.emit_related_material(RelatedKeySpec {
+            cache_key,
+            prefix: "crypto-local",
             name: name_label,
-            description: Some(format!("{} at {}", local.asset_kind, local.path)),
-            crypto_properties: CryptoProperties {
-                asset_type: "related-crypto-material".to_string(),
-                oid: None,
-                algorithm_properties: None,
-                certificate_properties: None,
-                related_crypto_material_properties: Some(RelatedCryptoMaterialProperties {
-                    r#type: mat_type.to_string(),
-                    size: local.key_info.key_size_bits,
-                    algorithm_ref: Some(alg_ref),
-                }),
-                protocol_properties: None,
-            },
+            description: Some(format!("{} at {loc_desc}", local.asset_kind)),
+            mat_type,
+            size: local.key_info.key_size_bits,
+            alg_ref,
         });
     }
 
@@ -599,17 +631,36 @@ mod tests {
                 }),
                 skipped_or_error: None,
             }],
-            local_discoveries: vec![LocalAssetDiscovery {
-                path: "/etc/ssh/ssh_host_rsa_key.pub:1".to_string(),
-                asset_kind: LocalAssetKind::SshPublicKey,
-                key_info: PublicKeyInventory {
-                    algorithm: "RSA".to_string(),
-                    key_size_bits: Some(1024),
-                    context_kind: KeyContextKind::SshHostOrAuthorizedKey,
-                    subject: Some("root@legacy".to_string()),
-                    ..Default::default()
+            local_discoveries: vec![
+                LocalAssetDiscovery {
+                    path: "/etc/ssh/ssh_host_rsa_key.pub".to_string(),
+                    line: Some(1),
+                    asset_kind: LocalAssetKind::SshPublicKey,
+                    key_info: PublicKeyInventory {
+                        algorithm: "RSA".to_string(),
+                        key_size_bits: Some(1024),
+                        context_kind: KeyContextKind::SshHostOrAuthorizedKey,
+                        sha256_fingerprint: Some("fp-same-ssh-pub".to_string()),
+                        public_key_sha256: Some("fp-same-ssh-pub".to_string()),
+                        subject: Some("root@legacy".to_string()),
+                        ..Default::default()
+                    },
                 },
-            }],
+                LocalAssetDiscovery {
+                    path: "/etc/ssh/authorized_keys".to_string(),
+                    line: Some(4),
+                    asset_kind: LocalAssetKind::SshPublicKey,
+                    key_info: PublicKeyInventory {
+                        algorithm: "RSA".to_string(),
+                        key_size_bits: Some(1024),
+                        context_kind: KeyContextKind::SshHostOrAuthorizedKey,
+                        sha256_fingerprint: Some("fp-same-ssh-pub".to_string()),
+                        public_key_sha256: Some("fp-same-ssh-pub".to_string()),
+                        subject: Some("root@legacy".to_string()),
+                        ..Default::default()
+                    },
+                },
+            ],
             local_skipped: Vec::new(),
             local_permission_denied_count: 0,
             findings: Vec::new(),
@@ -623,6 +674,8 @@ mod tests {
         assert!(json.contains("\"primitive\": \"kem\""));
         assert!(json.contains("\"primitive\": \"key-agree\""));
         assert!(!json.contains("\"primitive\": \"kex\""));
+        // Two identical local public keys sharing `public_key_sha256` must emit only 1 `crypto-local-*` entry
+        assert_eq!(json.matches("\"crypto-local-").count(), 1);
         assert!(!json.contains("bom_format"));
     }
 }

@@ -19,8 +19,7 @@ use std::path::{Path, PathBuf};
 
 use sentinel_core::cert_inspector::{
     inspect_der_certificate, inspect_openssh_public_key_line_with_context,
-    inspect_pem_certificates, inspect_private_key_header_zeroized, KeyContextKind,
-    PublicKeyInventory,
+    inspect_pem_certificates, inspect_private_keys_zeroized, KeyContextKind, PublicKeyInventory,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -69,6 +68,8 @@ impl fmt::Display for LocalAssetKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocalAssetDiscovery {
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
     pub asset_kind: LocalAssetKind,
     pub key_info: PublicKeyInventory,
 }
@@ -99,18 +100,33 @@ pub fn scan_local_path(root: &Path) -> Vec<LocalAssetDiscovery> {
     scan_local_path_detailed(root).discoveries
 }
 
+#[derive(Default)]
+struct WalkDeduplicator {
+    seen_canon_files: HashSet<PathBuf>,
+    #[cfg(unix)]
+    seen_inodes: HashSet<(u64, u64)>,
+}
+
+impl WalkDeduplicator {
+    fn mark_visited_file(&mut self, canon_path: PathBuf, meta: &fs::Metadata) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if !self.seen_inodes.insert((meta.dev(), meta.ino())) {
+                return false;
+            }
+        }
+        let _ = meta;
+        self.seen_canon_files.insert(canon_path)
+    }
+}
+
 /// Recursively inspects `root` in read-only mode, returning both discoveries and skipped-file diagnostics.
 pub fn scan_local_path_detailed(root: &Path) -> LocalScanBatch {
     let mut batch = LocalScanBatch::default();
     let mut visited_count = 0usize;
-    let mut seen_canon_files: HashSet<PathBuf> = HashSet::new();
-    walk_dir_bounded(
-        root,
-        0,
-        &mut visited_count,
-        &mut seen_canon_files,
-        &mut batch,
-    );
+    let mut dedup = WalkDeduplicator::default();
+    walk_dir_bounded(root, 0, &mut visited_count, &mut dedup, &mut batch);
     batch
 }
 
@@ -130,7 +146,7 @@ fn walk_dir_bounded(
     path: &Path,
     depth: usize,
     visited: &mut usize,
-    seen_canon_files: &mut HashSet<PathBuf>,
+    dedup: &mut WalkDeduplicator,
     batch: &mut LocalScanBatch,
 ) {
     if *visited >= MAX_WALK_FILES || is_excluded_os_path(path) {
@@ -176,7 +192,7 @@ fn walk_dir_bounded(
         }
         let canon_key =
             fs::canonicalize(&effective_path).unwrap_or_else(|_| effective_path.clone());
-        if !seen_canon_files.insert(canon_key) {
+        if !dedup.mark_visited_file(canon_key, &meta) {
             return;
         }
         *visited += 1;
@@ -207,9 +223,62 @@ fn walk_dir_bounded(
             if *visited >= MAX_WALK_FILES {
                 break;
             }
-            walk_dir_bounded(&child, depth + 1, visited, seen_canon_files, batch);
+            walk_dir_bounded(&child, depth + 1, visited, dedup, batch);
         }
     }
+}
+
+/// Pure helper checking whether a Windows path targets a raw Win32 device, named pipe, volume GUID,
+/// or legacy DOS device stem, while explicitly ALLOWING `fs::canonicalize` extended-length drive
+/// (`\\?\C:\...`) and UNC (`\\?\UNC\...`) paths.
+fn is_excluded_windows_path_str(s: &str, file_stem: Option<&str>) -> bool {
+    let upper = s.to_ascii_uppercase();
+    if upper.starts_with("\\\\.\\") {
+        return true;
+    }
+    if let Some(rest) = upper.strip_prefix("\\\\?\\") {
+        // Allow `\\?\<Drive>:\...` and `\\?\UNC\...`; block `\\?\GLOBALROOT\...`, `\\?\Volume{...}`, etc.
+        let b = rest.as_bytes();
+        let is_drive = b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b[2] == b'\\' || b[2] == b'/');
+        let is_unc = rest.starts_with("UNC\\") || rest.starts_with("UNC/");
+        if !is_drive && !is_unc {
+            return true;
+        }
+    }
+    if let Some(stem) = file_stem {
+        let up = stem.to_ascii_uppercase();
+        if matches!(
+            up.as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        ) {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_excluded_os_path(path: &Path) -> bool {
@@ -222,21 +291,14 @@ fn is_excluded_os_path(path: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        let upper = s.to_ascii_uppercase();
-        if upper.starts_with("\\\\.\\") || upper.starts_with("\\\\?\\") {
+        if is_excluded_windows_path_str(&s, path.file_stem().and_then(|n| n.to_str())) {
             return true;
         }
-        if let Some(stem) = path.file_stem().and_then(|n| n.to_str()) {
-            let up = stem.to_ascii_uppercase();
-            if matches!(
-                up.as_str(),
-                "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "LPT1"
-            ) {
-                return true;
-            }
-        }
     }
-    let _ = s;
+    let _ = (
+        &s,
+        is_excluded_windows_path_str as fn(&str, Option<&str>) -> bool,
+    );
     false
 }
 
@@ -314,13 +376,14 @@ fn inspect_single_file(display_path: &Path, open_path: &Path, batch: &mut LocalS
     let display = display_path.display().to_string();
     let mut matched_pem = false;
 
-    // 1. Check PEM X.509 certificates (do NOT return early so combined cert+key PEM bundles also inspect the key!)
+    // 1. Check PEM X.509 certificates (do NOT return early so combined cert+key PEM bundles also inspect keys!)
     if raw.windows(17).any(|w| w == b"BEGIN CERTIFICATE") {
         if let Ok(certs) = inspect_pem_certificates(&raw) {
             matched_pem = true;
             for info in certs {
                 batch.discoveries.push(LocalAssetDiscovery {
                     path: display.clone(),
+                    line: None,
                     asset_kind: LocalAssetKind::X509Certificate,
                     key_info: info,
                 });
@@ -328,15 +391,19 @@ fn inspect_single_file(display_path: &Path, open_path: &Path, batch: &mut LocalS
         }
     }
 
-    // 2. Check private keys inside Zeroizing buffer (extracts only public header/algorithm metadata)
+    // 2. Check ALL private-key PEM blocks inside Zeroizing buffer (extracts only public header/algorithm metadata)
     if raw.windows(11).any(|w| w == b"PRIVATE KEY") {
-        if let Some(info) = inspect_private_key_header_zeroized(raw.clone()) {
+        let priv_keys = inspect_private_keys_zeroized(raw.clone());
+        if !priv_keys.is_empty() {
             matched_pem = true;
-            batch.discoveries.push(LocalAssetDiscovery {
-                path: display.clone(),
-                asset_kind: LocalAssetKind::PrivateKeyMetadata,
-                key_info: info,
-            });
+            for info in priv_keys {
+                batch.discoveries.push(LocalAssetDiscovery {
+                    path: display.clone(),
+                    line: None,
+                    asset_kind: LocalAssetKind::PrivateKeyMetadata,
+                    key_info: info,
+                });
+            }
         }
     }
 
@@ -361,7 +428,8 @@ fn inspect_single_file(display_path: &Path, open_path: &Path, batch: &mut LocalS
             if let Ok(info) = inspect_openssh_public_key_line_with_context(line, ctx) {
                 matched_ssh = true;
                 batch.discoveries.push(LocalAssetDiscovery {
-                    path: format!("{display}:{}", line_no + 1),
+                    path: display.clone(),
+                    line: Some((line_no + 1) as u32),
                     asset_kind: if is_known_hosts {
                         LocalAssetKind::SshKnownHostsEntry
                     } else {
@@ -380,14 +448,48 @@ fn inspect_single_file(display_path: &Path, open_path: &Path, batch: &mut LocalS
     if let Ok(info) = inspect_der_certificate(&raw) {
         batch.discoveries.push(LocalAssetDiscovery {
             path: display,
+            line: None,
             asset_kind: LocalAssetKind::X509CertificateDer,
             key_info: info,
         });
-    } else if let Some(info) = inspect_private_key_header_zeroized(raw) {
-        batch.discoveries.push(LocalAssetDiscovery {
-            path: display,
-            asset_kind: LocalAssetKind::PrivateKeyMetadata,
-            key_info: info,
-        });
+    } else {
+        for info in inspect_private_keys_zeroized(raw) {
+            batch.discoveries.push(LocalAssetDiscovery {
+                path: display.clone(),
+                line: None,
+                asset_kind: LocalAssetKind::PrivateKeyMetadata,
+                key_info: info,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_verbatim_drive_and_unc_paths_allowed_while_devices_blocked() {
+        assert!(!is_excluded_windows_path_str(
+            r"\\?\C:\Users\admin\.ssh\id_rsa",
+            Some("id_rsa")
+        ));
+        assert!(!is_excluded_windows_path_str(
+            r"\\?\UNC\fileserver\pki\root.crt",
+            Some("root")
+        ));
+        assert!(is_excluded_windows_path_str(r"\\.\PhysicalDrive0", None));
+        assert!(is_excluded_windows_path_str(
+            r"\\?\GLOBALROOT\Device\Harddisk0",
+            None
+        ));
+        assert!(is_excluded_windows_path_str(
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\cert.pem",
+            Some("cert")
+        ));
+        assert!(is_excluded_windows_path_str(
+            r"C:\keys\CON.pem",
+            Some("CON")
+        ));
     }
 }

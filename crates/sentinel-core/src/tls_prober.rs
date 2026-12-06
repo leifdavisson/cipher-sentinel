@@ -206,9 +206,7 @@ impl PreparedTlsProbe {
         }
         // On TLS <= 1.2 ECDHE/DHE suites, keep reading until ServerKeyExchange (12) or ServerHelloDone (14)
         // arrives so `negotiated_group` / `dhe_prime_bits` are captured alongside `Certificate` (11).
-        if summary.negotiated_version_code < 0x0304
-            && (summary.cipher.iana_name.contains("_ECDHE_")
-                || summary.cipher.iana_name.contains("_DHE_"))
+        if summary.negotiated_version_code < 0x0304 && summary.cipher.kex.tls12_ske_alg().is_some()
         {
             let mut cleartext = Vec::new();
             for rec in records {
@@ -340,30 +338,27 @@ impl PreparedTlsProbe {
             }
         } else {
             // TLS <= 1.2 path: Certificate (11) + optional ServerKeyExchange (12) are sent in cleartext
-            if let Some((_, ske_body, _)) = hs_msgs.iter().find(|(t, _, _)| *t == 12) {
-                if cipher.iana_name.contains("_ECDHE_") {
-                    if let Ok(ParsedTls12ServerKeyExchange::Ecdhe { named_curve }) =
-                        parse_tls12_server_key_exchange(ske_body, true)
-                    {
+            if let (Some((_, ske_body, _)), Some(ske_alg)) = (
+                hs_msgs.iter().find(|(t, _, _)| *t == 12),
+                cipher.kex.tls12_ske_alg(),
+            ) {
+                match parse_tls12_server_key_exchange(ske_body, ske_alg) {
+                    Ok(ParsedTls12ServerKeyExchange::Ecdhe { named_curve }) => {
                         negotiated_group_code = Some(named_curve);
                         negotiated_group = Some(format_named_group(named_curve).to_string());
                     }
-                } else if cipher.iana_name.contains("_DHE_") {
-                    if let Ok(ParsedTls12ServerKeyExchange::Dhe { prime_bits }) =
-                        parse_tls12_server_key_exchange(ske_body, false)
-                    {
+                    Ok(ParsedTls12ServerKeyExchange::Dhe { prime_bits }) => {
                         dhe_prime_bits = Some(prime_bits);
                         negotiated_group = Some(format!("FFDHE-{prime_bits}"));
                     }
+                    Err(_) => {}
                 }
             }
 
             if let Some((_, cert_body, _)) = hs_msgs.iter().find(|(t, _, _)| *t == 11) {
                 if let Ok(ders) = parse_certificate_message_der_list(cert_body, false) {
                     for (chain_idx, der) in ders.iter().enumerate() {
-                        if let Ok(info) =
-                            inspect_der_certificate_in_chain(der, chain_idx, ders.len())
-                        {
+                        if let Ok(info) = inspect_der_certificate_in_chain(der, chain_idx) {
                             certificates.push(info);
                         }
                     }

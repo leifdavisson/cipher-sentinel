@@ -98,10 +98,17 @@ pub struct SarifRegion {
     pub start_line: u32,
 }
 
-/// Normalizes a `Finding.location` into a valid RFC 3986 `uri-reference` plus an optional 1-based line region.
-fn normalize_sarif_location(raw_location: &str) -> (String, Option<SarifRegion>) {
+/// Normalizes a `Finding.location` into a valid RFC 3986 `uri-reference` paired with its structured `Finding.line`.
+fn normalize_sarif_location(
+    raw_location: &str,
+    line: Option<u32>,
+) -> (String, Option<SarifRegion>) {
+    let region = line
+        .filter(|&l| l >= 1)
+        .map(|start_line| SarifRegion { start_line });
+
     if raw_location.starts_with("ssh://") || raw_location.starts_with("tls://") {
-        return (raw_location.to_string(), None);
+        return (raw_location.to_string(), region);
     }
 
     let looks_like_fs_path = raw_location.starts_with('/')
@@ -111,22 +118,7 @@ fn normalize_sarif_location(raw_location: &str) -> (String, Option<SarifRegion>)
         || raw_location.contains('\\');
 
     if looks_like_fs_path {
-        let (path_part, region) = match raw_location.rsplit_once(':') {
-            Some((prefix, line_str))
-                if !prefix.is_empty()
-                    && prefix.len() > 1 // avoid splitting Windows drive `C:`
-                    && line_str.chars().all(|c| c.is_ascii_digit()) =>
-            {
-                let parsed_line = line_str.parse::<u32>().ok().filter(|&l| l >= 1);
-                if let Some(start_line) = parsed_line {
-                    (prefix, Some(SarifRegion { start_line }))
-                } else {
-                    (raw_location, None)
-                }
-            }
-            _ => (raw_location, None),
-        };
-        let normalized_slashes = path_part.replace('\\', "/");
+        let normalized_slashes = raw_location.replace('\\', "/");
         let uri = if normalized_slashes.starts_with('/') {
             format!("file://{normalized_slashes}")
         } else {
@@ -135,7 +127,7 @@ fn normalize_sarif_location(raw_location: &str) -> (String, Option<SarifRegion>)
         (uri, region)
     } else {
         // Network endpoint (`host:port` or `[ipv6]:port`) -> prefix `tls://` for valid RFC 3986 URI syntax
-        (format!("tls://{raw_location}"), None)
+        (format!("tls://{raw_location}"), region)
     }
 }
 
@@ -170,7 +162,7 @@ pub fn render_sarif_json(report: &ScanReport) -> Result<String, serde_json::Erro
             }
         });
 
-        let (uri, region) = normalize_sarif_location(&f.location);
+        let (uri, region) = normalize_sarif_location(&f.location, f.line);
         results.push(SarifResult {
             rule_id: f.finding_id.clone(),
             level: f.severity.sarif_level(),

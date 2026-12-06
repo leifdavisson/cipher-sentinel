@@ -22,7 +22,9 @@ use sentinel_verified::rate_limiter::RateLimiter;
 use sentinel_verified::tls_wire::MAX_HANDSHAKE_BYTES;
 use serde::{Deserialize, Serialize};
 
-use crate::local_fs::{scan_local_path_detailed, LocalAssetDiscovery, SkippedLocalFile};
+use crate::local_fs::{
+    scan_local_path_detailed, LocalAssetDiscovery, SkippedLocalFile, MAX_RECORDED_SKIPPED_FILES,
+};
 use crate::net_shell::{exchange_ssh_kexinit, exchange_tls_probe_bounded, NetShellError};
 
 /// Documented maximum consecutive TCP connect-timeout attempts permitted per target
@@ -99,6 +101,24 @@ pub struct TargetScanRequest<'a> {
     pub max_handshake_bytes: usize,
 }
 
+/// Mutable single-threaded execution state passed to [`scan_resolved_target_candidates`].
+pub struct ScanRuntime<'a> {
+    pub limiter: &'a mut RateLimiter,
+    pub epoch: Instant,
+    pub rules: &'a RulesEngine,
+    pub findings: &'a mut Vec<Finding>,
+}
+
+struct NetworkWorkerConfig<'a> {
+    mode: ScanMode,
+    ip_policy: IpPolicy,
+    force_ssh: bool,
+    timeout: Duration,
+    max_handshake_bytes: usize,
+    pacer: &'a SharedPacer,
+    rules: &'a RulesEngine,
+}
+
 struct PacerState {
     limiter: RateLimiter,
     last_ip_connect: HashMap<IpAddr, Instant>,
@@ -166,18 +186,19 @@ pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, sentinel_rules
     let mut target_outcomes = Vec::with_capacity(config.targets.len());
     let mut findings = Vec::new();
 
+    let worker_cfg = NetworkWorkerConfig {
+        mode: config.mode,
+        ip_policy,
+        force_ssh: config.probe_ssh,
+        timeout,
+        max_handshake_bytes: MAX_HANDSHAKE_BYTES,
+        pacer: &pacer,
+        rules: &rules,
+    };
+
     if config.targets.len() <= 1 || worker_count == 1 {
         for raw_target in &config.targets {
-            let (outcome, target_findings) = scan_single_network_target(
-                raw_target,
-                config.mode,
-                ip_policy,
-                config.probe_ssh,
-                timeout,
-                MAX_HANDSHAKE_BYTES,
-                &pacer,
-                &rules,
-            );
+            let (outcome, target_findings) = scan_single_network_target(raw_target, &worker_cfg);
             target_outcomes.push(outcome);
             findings.extend(target_findings);
         }
@@ -194,16 +215,7 @@ pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, sentinel_rules
                     if idx >= config.targets.len() {
                         break;
                     }
-                    let res = scan_single_network_target(
-                        &config.targets[idx],
-                        config.mode,
-                        ip_policy,
-                        config.probe_ssh,
-                        timeout,
-                        MAX_HANDSHAKE_BYTES,
-                        &pacer,
-                        &rules,
-                    );
+                    let res = scan_single_network_target(&config.targets[idx], &worker_cfg);
                     let mut guard = slots.lock().unwrap_or_else(|e| e.into_inner());
                     guard[idx] = Some(res);
                 });
@@ -224,12 +236,16 @@ pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, sentinel_rules
     for path in &config.local_paths {
         let batch = scan_local_path_detailed(path);
         for item in &batch.discoveries {
-            findings.extend(rules.evaluate_public_key(&item.path, &item.key_info));
+            findings.extend(rules.evaluate_public_key_with_line(
+                &item.path,
+                item.line,
+                &item.key_info,
+            ));
         }
         local_discoveries.extend(batch.discoveries);
         local_permission_denied_count += batch.permission_denied_count;
         for sk in batch.skipped {
-            if local_skipped.len() < 64 {
+            if local_skipped.len() < MAX_RECORDED_SKIPPED_FILES {
                 local_skipped.push(sk);
             }
         }
@@ -253,16 +269,9 @@ pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, sentinel_rules
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn scan_single_network_target(
     raw_target: &str,
-    mode: ScanMode,
-    ip_policy: IpPolicy,
-    force_ssh: bool,
-    timeout: Duration,
-    max_handshake_bytes: usize,
-    pacer: &SharedPacer,
-    rules: &RulesEngine,
+    cfg: &NetworkWorkerConfig<'_>,
 ) -> (TargetScanOutcome, Vec<Finding>) {
     let (stripped_target, has_ssh_scheme) = match raw_target.strip_prefix("ssh://") {
         Some(rest) => (rest, true),
@@ -294,7 +303,7 @@ fn scan_single_network_target(
                     resolved_ip: None,
                     answered_addr: None,
                     connections_used: 0,
-                    max_connection_budget: mode.max_connections(),
+                    max_connection_budget: cfg.mode.max_connections(),
                     tls_probes: Vec::new(),
                     ssh_probe: None,
                     skipped_or_error: Some(format!("DNS resolution failed: {e}")),
@@ -311,7 +320,7 @@ fn scan_single_network_target(
                 resolved_ip: None,
                 answered_addr: None,
                 connections_used: 0,
-                max_connection_budget: mode.max_connections(),
+                max_connection_budget: cfg.mode.max_connections(),
                 tls_probes: Vec::new(),
                 ssh_probe: None,
                 skipped_or_error: Some("DNS returned zero addresses".to_string()),
@@ -324,54 +333,33 @@ fn scan_single_network_target(
         raw_target,
         sni_host: sni_host.as_deref(),
         candidate_addrs: &candidate_addrs,
-        mode,
-        ip_policy,
-        force_ssh: force_ssh || has_ssh_scheme,
-        timeout,
-        max_handshake_bytes,
+        mode: cfg.mode,
+        ip_policy: cfg.ip_policy,
+        force_ssh: cfg.force_ssh || has_ssh_scheme,
+        timeout: cfg.timeout,
+        max_handshake_bytes: cfg.max_handshake_bytes,
     };
     let mut target_findings = Vec::new();
-    let outcome = scan_target_with_pacer(&req, pacer, rules, &mut target_findings);
+    let outcome = scan_target_with_pacer(&req, cfg.pacer, cfg.rules, &mut target_findings);
     (outcome, target_findings)
 }
 
-/// Public single-threaded entry point retained for unit/regression tests passing an explicit `&mut RateLimiter`.
-#[allow(clippy::too_many_arguments)]
+/// Public single-threaded entry point accepting structured [`TargetScanRequest`] and [`ScanRuntime`].
 pub fn scan_resolved_target_candidates(
-    raw_target: &str,
-    sni_host: Option<&str>,
-    candidate_addrs: &[SocketAddr],
-    mode: ScanMode,
-    ip_policy: IpPolicy,
-    force_ssh: bool,
-    timeout: Duration,
-    max_handshake_bytes: usize,
-    limiter: &mut RateLimiter,
-    epoch: Instant,
-    rules: &RulesEngine,
-    findings: &mut Vec<Finding>,
+    req: &TargetScanRequest<'_>,
+    runtime: &mut ScanRuntime<'_>,
 ) -> TargetScanOutcome {
-    let rps = limiter.max_rps() as u32;
-    let moved_limiter = core::mem::replace(limiter, RateLimiter::new(rps));
+    let rps = runtime.limiter.max_rps() as u32;
+    let moved_limiter = core::mem::replace(runtime.limiter, RateLimiter::new(rps));
     let pacer = SharedPacer {
-        epoch,
+        epoch: runtime.epoch,
         state: Mutex::new(PacerState {
             limiter: moved_limiter,
             last_ip_connect: HashMap::new(),
         }),
     };
-    let req = TargetScanRequest {
-        raw_target,
-        sni_host,
-        candidate_addrs,
-        mode,
-        ip_policy,
-        force_ssh,
-        timeout,
-        max_handshake_bytes,
-    };
-    let out = scan_target_with_pacer(&req, &pacer, rules, findings);
-    *limiter = pacer
+    let out = scan_target_with_pacer(req, &pacer, runtime.rules, runtime.findings);
+    *runtime.limiter = pacer
         .state
         .into_inner()
         .unwrap_or_else(|e| e.into_inner())

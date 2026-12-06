@@ -18,8 +18,10 @@ use rand::rngs::OsRng;
 use sentinel_core::tls_prober::CertCollectionStatus;
 use sentinel_rules::RulesEngine;
 use sentinel_scanner::engine::{
-    scan_resolved_target_candidates, MAX_CONNECT_TIMEOUT_ATTEMPTS_PER_TARGET,
+    scan_resolved_target_candidates, ScanRuntime, TargetScanRequest,
+    MAX_CONNECT_TIMEOUT_ATTEMPTS_PER_TARGET,
 };
+use sentinel_testgen::{build_synthetic_x509_der, SyntheticCertSpec};
 use sentinel_verified::ip_filter::IpPolicy;
 use sentinel_verified::permits::ScanMode;
 use sentinel_verified::rate_limiter::RateLimiter;
@@ -40,88 +42,13 @@ fn detect_local_private_ip() -> Option<IpAddr> {
     }
 }
 
-fn der_len(len: usize) -> Vec<u8> {
-    if len < 128 {
-        vec![len as u8]
-    } else if len <= 0xFF {
-        vec![0x81, len as u8]
-    } else {
-        vec![0x82, ((len >> 8) & 0xFF) as u8, (len & 0xFF) as u8]
-    }
-}
-
-fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![tag];
-    out.extend_from_slice(&der_len(body.len()));
-    out.extend_from_slice(body);
-    out
-}
-
 fn build_synthetic_x509_der_rsa2048() -> Vec<u8> {
-    let version = der_tlv(0xA0, &der_tlv(0x02, &[0x02]));
-    let serial = der_tlv(0x02, &[0x01]);
-    let sig_alg_oid = der_tlv(
-        0x06,
-        &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B],
-    );
-    let null_tlv = der_tlv(0x05, &[]);
-    let mut sig_alg_inner = sig_alg_oid;
-    sig_alg_inner.extend_from_slice(&null_tlv);
-    let sig_alg = der_tlv(0x30, &sig_alg_inner);
-
-    let cn_oid = der_tlv(0x06, &[0x55, 0x04, 0x03]);
-    let cn_val = der_tlv(0x0C, b"pqc-reassembly.internal");
-    let mut atv_inner = cn_oid;
-    atv_inner.extend_from_slice(&cn_val);
-    let rdn = der_tlv(0x31, &der_tlv(0x30, &atv_inner));
-    let name = der_tlv(0x30, &rdn);
-
-    let not_before = der_tlv(0x17, b"250101000000Z");
-    let not_after = der_tlv(0x17, b"280101000000Z");
-    let mut val_inner = not_before;
-    val_inner.extend_from_slice(&not_after);
-    let validity = der_tlv(0x30, &val_inner);
-
-    let rsa_oid = der_tlv(
-        0x06,
-        &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01],
-    );
-    let mut rsa_alg_inner = rsa_oid;
-    rsa_alg_inner.extend_from_slice(&null_tlv);
-    let rsa_alg = der_tlv(0x30, &rsa_alg_inner);
-
-    let mut modulus = vec![0u8; 257];
-    modulus[1] = 0x80;
-    modulus[256] = 0x01;
-    let mod_int = der_tlv(0x02, &modulus);
-    let exp_int = der_tlv(0x02, &[0x01, 0x00, 0x01]);
-    let mut rsa_pub_inner = mod_int;
-    rsa_pub_inner.extend_from_slice(&exp_int);
-    let rsa_pub_der = der_tlv(0x30, &rsa_pub_inner);
-
-    let mut bit_string = vec![0x00];
-    bit_string.extend_from_slice(&rsa_pub_der);
-    let spk_bits = der_tlv(0x03, &bit_string);
-
-    let mut spki_inner = rsa_alg;
-    spki_inner.extend_from_slice(&spk_bits);
-    let spki = der_tlv(0x30, &spki_inner);
-
-    let mut tbs_inner = Vec::new();
-    tbs_inner.extend_from_slice(&version);
-    tbs_inner.extend_from_slice(&serial);
-    tbs_inner.extend_from_slice(&sig_alg);
-    tbs_inner.extend_from_slice(&name);
-    tbs_inner.extend_from_slice(&validity);
-    tbs_inner.extend_from_slice(&name);
-    tbs_inner.extend_from_slice(&spki);
-    let tbs = der_tlv(0x30, &tbs_inner);
-
-    let dummy_sig = der_tlv(0x03, &[0x00, 0xAA, 0xBB, 0xCC, 0xDD]);
-    let mut cert_inner = tbs;
-    cert_inner.extend_from_slice(&sig_alg);
-    cert_inner.extend_from_slice(&dummy_sig);
-    der_tlv(0x30, &cert_inner)
+    build_synthetic_x509_der(&SyntheticCertSpec {
+        subject_cn: "pqc-reassembly.internal",
+        issuer_cn: "pqc-reassembly.internal",
+        san_dns_names: &["pqc-reassembly.internal"],
+        ..Default::default()
+    })
 }
 
 fn build_tls12_record_with_cipher(cipher: u16, cert_der: &[u8]) -> Vec<u8> {
@@ -184,21 +111,27 @@ fn refused_connection_short_circuits_extensive_catalog() {
     let mut limiter = RateLimiter::new(50);
     let mut findings = Vec::new();
 
+    let raw_target = closed_addr.to_string();
+    let addrs = [closed_addr];
     let outcome = scan_resolved_target_candidates(
-        &closed_addr.to_string(),
-        None,
-        &[closed_addr],
-        ScanMode::Extensive,
-        IpPolicy::AllowEnterprisePrivate,
-        false,
-        // Use the 3000ms CLI default so Windows Winsock (~2s local SYN retry before WSAECONNREFUSED)
-        // delivers ConnectionRefused instead of timing out prematurely at 500ms; Linux/macOS return in <1ms.
-        Duration::from_millis(3000),
-        MAX_HANDSHAKE_BYTES,
-        &mut limiter,
-        Instant::now(),
-        &rules,
-        &mut findings,
+        &TargetScanRequest {
+            raw_target: &raw_target,
+            sni_host: None,
+            candidate_addrs: &addrs,
+            mode: ScanMode::Extensive,
+            ip_policy: IpPolicy::AllowEnterprisePrivate,
+            force_ssh: false,
+            // Use the 3000ms CLI default so Windows Winsock (~2s local SYN retry before WSAECONNREFUSED)
+            // delivers ConnectionRefused instead of timing out prematurely at 500ms; Linux/macOS return in <1ms.
+            timeout: Duration::from_millis(3000),
+            max_handshake_bytes: MAX_HANDSHAKE_BYTES,
+        },
+        &mut ScanRuntime {
+            limiter: &mut limiter,
+            epoch: Instant::now(),
+            rules: &rules,
+            findings: &mut findings,
+        },
     );
 
     // Must spend ONLY 1 slot on a refused port, NOT 9 slots!
@@ -223,19 +156,24 @@ fn timeout_respects_documented_cap() {
     let blackhole_b = SocketAddr::new(IpAddr::V6("fd99:dead:beef::2".parse().unwrap()), 65431);
     let blackhole_c = SocketAddr::new(IpAddr::V6("fd99:dead:beef::3".parse().unwrap()), 65431);
 
+    let addrs = [blackhole_a, blackhole_b, blackhole_c];
     let outcome = scan_resolved_target_candidates(
-        "blackhole.lab.internal:65431",
-        Some("blackhole.lab.internal"),
-        &[blackhole_a, blackhole_b, blackhole_c],
-        ScanMode::Extensive,
-        IpPolicy::AllowEnterprisePrivate,
-        false,
-        Duration::from_millis(120),
-        MAX_HANDSHAKE_BYTES,
-        &mut limiter,
-        Instant::now(),
-        &rules,
-        &mut findings,
+        &TargetScanRequest {
+            raw_target: "blackhole.lab.internal:65431",
+            sni_host: Some("blackhole.lab.internal"),
+            candidate_addrs: &addrs,
+            mode: ScanMode::Extensive,
+            ip_policy: IpPolicy::AllowEnterprisePrivate,
+            force_ssh: false,
+            timeout: Duration::from_millis(120),
+            max_handshake_bytes: MAX_HANDSHAKE_BYTES,
+        },
+        &mut ScanRuntime {
+            limiter: &mut limiter,
+            epoch: Instant::now(),
+            rules: &rules,
+            findings: &mut findings,
+        },
     );
 
     assert!(outcome.answered_addr.is_none());
@@ -275,19 +213,25 @@ fn protocol_rejection_does_not_short_circuit_remaining_probes() {
     let mut limiter = RateLimiter::new(50);
     let mut findings = Vec::new();
 
+    let raw_target = addr.to_string();
+    let addrs = [addr];
     let outcome = scan_resolved_target_candidates(
-        &addr.to_string(),
-        None,
-        &[addr],
-        ScanMode::Audit,
-        IpPolicy::AllowEnterprisePrivate,
-        false,
-        Duration::from_secs(2),
-        MAX_HANDSHAKE_BYTES,
-        &mut limiter,
-        Instant::now(),
-        &rules,
-        &mut findings,
+        &TargetScanRequest {
+            raw_target: &raw_target,
+            sni_host: None,
+            candidate_addrs: &addrs,
+            mode: ScanMode::Audit,
+            ip_policy: IpPolicy::AllowEnterprisePrivate,
+            force_ssh: false,
+            timeout: Duration::from_secs(2),
+            max_handshake_bytes: MAX_HANDSHAKE_BYTES,
+        },
+        &mut ScanRuntime {
+            limiter: &mut limiter,
+            epoch: Instant::now(),
+            rules: &rules,
+            findings: &mut findings,
+        },
     );
 
     assert_eq!(outcome.connections_used, 2);
@@ -335,19 +279,25 @@ fn ipv6_failure_falls_back_to_ipv4_preserving_sni_and_recording_answered_addr() 
     let mut limiter = RateLimiter::new(50);
     let mut findings = Vec::new();
 
+    let raw_target = format!("dualstack.lab.internal:{}", v4_addr.port());
+    let addrs = [dead_v6, v4_addr];
     let outcome = scan_resolved_target_candidates(
-        &format!("dualstack.lab.internal:{}", v4_addr.port()),
-        Some("dualstack.lab.internal"),
-        &[dead_v6, v4_addr],
-        ScanMode::Audit,
-        IpPolicy::AllowEnterprisePrivate,
-        false,
-        Duration::from_millis(400),
-        MAX_HANDSHAKE_BYTES,
-        &mut limiter,
-        Instant::now(),
-        &rules,
-        &mut findings,
+        &TargetScanRequest {
+            raw_target: &raw_target,
+            sni_host: Some("dualstack.lab.internal"),
+            candidate_addrs: &addrs,
+            mode: ScanMode::Audit,
+            ip_policy: IpPolicy::AllowEnterprisePrivate,
+            force_ssh: false,
+            timeout: Duration::from_millis(400),
+            max_handshake_bytes: MAX_HANDSHAKE_BYTES,
+        },
+        &mut ScanRuntime {
+            limiter: &mut limiter,
+            epoch: Instant::now(),
+            rules: &rules,
+            findings: &mut findings,
+        },
     );
 
     assert_eq!(
@@ -619,19 +569,25 @@ fn tls13_hybrid_five_record_certificate_reassembles_and_sends_no_plaintext_alert
     let mut limiter = RateLimiter::new(50);
     let mut findings = Vec::new();
 
+    let raw_target = addr.to_string();
+    let addrs = [addr];
     let outcome = scan_resolved_target_candidates(
-        &addr.to_string(),
-        None,
-        &[addr],
-        ScanMode::Fast,
-        IpPolicy::AllowEnterprisePrivate,
-        false,
-        Duration::from_secs(3),
-        MAX_HANDSHAKE_BYTES,
-        &mut limiter,
-        Instant::now(),
-        &rules,
-        &mut findings,
+        &TargetScanRequest {
+            raw_target: &raw_target,
+            sni_host: None,
+            candidate_addrs: &addrs,
+            mode: ScanMode::Fast,
+            ip_policy: IpPolicy::AllowEnterprisePrivate,
+            force_ssh: false,
+            timeout: Duration::from_secs(3),
+            max_handshake_bytes: MAX_HANDSHAKE_BYTES,
+        },
+        &mut ScanRuntime {
+            limiter: &mut limiter,
+            epoch: Instant::now(),
+            rules: &rules,
+            findings: &mut findings,
+        },
     );
 
     assert_eq!(outcome.connections_used, 1);
@@ -668,19 +624,25 @@ fn tls13_certificate_hitting_byte_limit_reports_incomplete_not_empty() {
 
     // Set max_handshake_bytes = 1400: enough for 1200B ServerHello + 1st small encrypted record,
     // cutting off mid-Certificate so we verify `Incomplete` status is reported!
+    let raw_target = addr.to_string();
+    let addrs = [addr];
     let outcome = scan_resolved_target_candidates(
-        &addr.to_string(),
-        None,
-        &[addr],
-        ScanMode::Fast,
-        IpPolicy::AllowEnterprisePrivate,
-        false,
-        Duration::from_secs(3),
-        1400,
-        &mut limiter,
-        Instant::now(),
-        &rules,
-        &mut findings,
+        &TargetScanRequest {
+            raw_target: &raw_target,
+            sni_host: None,
+            candidate_addrs: &addrs,
+            mode: ScanMode::Fast,
+            ip_policy: IpPolicy::AllowEnterprisePrivate,
+            force_ssh: false,
+            timeout: Duration::from_secs(3),
+            max_handshake_bytes: 1400,
+        },
+        &mut ScanRuntime {
+            limiter: &mut limiter,
+            epoch: Instant::now(),
+            rules: &rules,
+            findings: &mut findings,
+        },
     );
 
     assert_eq!(outcome.tls_probes.len(), 1);
@@ -714,19 +676,25 @@ fn tls13_certificate_hitting_read_deadline_reports_incomplete_not_empty() {
     let mut limiter = RateLimiter::new(50);
     let mut findings = Vec::new();
 
+    let raw_target = addr.to_string();
+    let addrs = [addr];
     let outcome = scan_resolved_target_candidates(
-        &addr.to_string(),
-        None,
-        &[addr],
-        ScanMode::Fast,
-        IpPolicy::AllowEnterprisePrivate,
-        false,
-        Duration::from_millis(250),
-        MAX_HANDSHAKE_BYTES,
-        &mut limiter,
-        Instant::now(),
-        &rules,
-        &mut findings,
+        &TargetScanRequest {
+            raw_target: &raw_target,
+            sni_host: None,
+            candidate_addrs: &addrs,
+            mode: ScanMode::Fast,
+            ip_policy: IpPolicy::AllowEnterprisePrivate,
+            force_ssh: false,
+            timeout: Duration::from_millis(250),
+            max_handshake_bytes: MAX_HANDSHAKE_BYTES,
+        },
+        &mut ScanRuntime {
+            limiter: &mut limiter,
+            epoch: Instant::now(),
+            rules: &rules,
+            findings: &mut findings,
+        },
     );
 
     assert_eq!(outcome.tls_probes.len(), 1);

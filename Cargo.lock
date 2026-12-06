@@ -902,6 +902,7 @@ dependencies = [
  "sentinel-core",
  "sentinel-rules",
  "sentinel-scanner",
+ "sentinel-testgen",
  "serde",
  "serde_json",
  "uuid",

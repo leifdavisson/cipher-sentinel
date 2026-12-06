@@ -12,6 +12,7 @@ use sentinel_output::sarif::render_sarif_json;
 use sentinel_output::terminal::render_terminal_report;
 use sentinel_rules::Severity;
 use sentinel_scanner::engine::{execute_scan, ScanReport};
+use sentinel_scanner::local_fs::LocalSkipReason;
 
 use crate::cli::{CliOutputFormat, ScanArgs};
 use crate::config::resolve_scan_plan;
@@ -38,7 +39,15 @@ pub fn evaluate_exit_code(report: &ScanReport, fail_on: Option<Severity>) -> Exi
         (t.skipped_or_error.is_some() && no_probes_succeeded) || has_incomplete_cert
     });
 
-    if any_incomplete_target || report.local_permission_denied_count > 0 {
+    let any_incomplete_local = report.local_permission_denied_count > 0
+        || report.local_skipped.iter().any(|s| {
+            matches!(
+                s.reason,
+                LocalSkipReason::PermissionDenied | LocalSkipReason::OversizedFile
+            )
+        });
+
+    if any_incomplete_target || any_incomplete_local {
         return ExitCode::from(EXIT_OPERATIONAL_OR_INCOMPLETE);
     }
 

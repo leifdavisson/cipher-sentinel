@@ -89,11 +89,14 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
                 .key_size_bits
                 .map(|b| b.to_string())
                 .unwrap_or_else(|| "unknown".to_string());
+            let loc_display = match d.line {
+                Some(ln) => format!("{}:{ln}", d.path),
+                None => d.path.clone(),
+            };
             let _ = writeln!(
                 out,
-                "* [{}] {} -> {}-{bits_str} ({})",
+                "* [{}] {loc_display} -> {}-{bits_str} ({})",
                 d.asset_kind,
-                d.path,
                 d.key_info.algorithm,
                 d.key_info
                     .parse_note
@@ -127,13 +130,16 @@ pub fn render_terminal_report(report: &ScanReport) -> String {
         let _ = writeln!(out, "No cryptographic policy findings detected.");
     } else {
         for (i, f) in report.findings.iter().enumerate() {
+            let loc_display = match f.line {
+                Some(ln) => format!("{}:{ln}", f.location),
+                None => f.location.clone(),
+            };
             let _ = writeln!(
                 out,
-                "{}. [{}] {} @ {} (Asset: {})",
+                "{}. [{}] {} @ {loc_display} (Asset: {})",
                 i + 1,
                 f.severity,
                 f.finding_id,
-                f.location,
                 f.asset_name
             );
             let _ = writeln!(out, "   Summary: {}", f.summary);

@@ -191,11 +191,9 @@ pub fn try_decrypt_tls13_certificates(
                                         }
                                         let mut certs = Vec::new();
                                         for (chain_idx, der) in ders.iter().enumerate() {
-                                            if let Ok(info) = inspect_der_certificate_in_chain(
-                                                der,
-                                                chain_idx,
-                                                ders.len(),
-                                            ) {
+                                            if let Ok(info) =
+                                                inspect_der_certificate_in_chain(der, chain_idx)
+                                            {
                                                 certs.push(info);
                                             }
                                         }

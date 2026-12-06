@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use base64::Engine;
 use chrono::{DateTime, SecondsFormat, Utc};
+use sentinel_verified::tls_wire::compute_unsigned_be_bits;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use x509_parser::prelude::*;
@@ -47,6 +48,10 @@ pub struct PublicKeyInventory {
     #[serde(default)]
     pub chain_role: CertChainRole,
     pub sha256_fingerprint: Option<String>,
+    /// SHA-256 digest of the public-key structure (`SubjectPublicKeyInfo`, SSH public blob, or RSA modulus `n`)
+    /// used to deduplicate `related-crypto-material` entries across renewed certificates and local keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key_sha256: Option<String>,
     pub parse_note: Option<String>,
     pub signature_algorithm: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,6 +65,23 @@ pub struct PublicKeyInventory {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_after_unix: Option<i64>,
     pub san_dns_names: Vec<String>,
+}
+
+impl PublicKeyInventory {
+    /// Stable deduplication key across certificate/key findings and CycloneDX CBOM export.
+    pub fn dedup_key(&self) -> String {
+        if let Some(fp) = &self.sha256_fingerprint {
+            fp.clone()
+        } else {
+            format!(
+                "{}:{}:{}:{}",
+                self.algorithm,
+                self.key_size_bits.unwrap_or(0),
+                self.subject.as_deref().unwrap_or(""),
+                self.not_after_rfc3339.as_deref().unwrap_or("")
+            )
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -79,29 +101,23 @@ fn sha256_hex(bytes: &[u8]) -> String {
     s
 }
 
-fn compute_unsigned_be_bits(raw_int: &[u8]) -> Option<u32> {
-    let idx = raw_int.iter().position(|&b| b != 0)?;
-    let trimmed = &raw_int[idx..];
-    Some(((trimmed.len() - 1) as u32) * 8 + (8 - trimmed[0].leading_zeros()))
-}
-
 /// Parses a single DER-encoded X.509 certificate (standalone or local file).
 pub fn inspect_der_certificate(der: &[u8]) -> Result<PublicKeyInventory, InspectError> {
-    inspect_der_certificate_in_chain(der, 0, 1)
+    inspect_der_certificate_in_chain(der, 0)
 }
 
 /// Parses a DER-encoded X.509 certificate with its `chain_index` (`0` = server leaf on TLS)
-/// and `chain_len` to classify `Leaf` vs `IntermediateCa` vs `RootCa`.
+/// to classify `Leaf` vs `IntermediateCa` vs `RootCa`.
 pub fn inspect_der_certificate_in_chain(
     der: &[u8],
     chain_index: usize,
-    _chain_len: usize,
 ) -> Result<PublicKeyInventory, InspectError> {
     let (_, cert) =
         X509Certificate::from_der(der).map_err(|e| InspectError::X509Parse(e.to_string()))?;
 
     let fingerprint = sha256_hex(der);
     let spki = cert.public_key();
+    let spki_fp = sha256_hex(spki.raw);
     let oid_str = spki.algorithm.algorithm.to_id_string();
 
     let (algorithm, key_size_bits, parse_note) = match spki.parsed() {
@@ -203,6 +219,7 @@ pub fn inspect_der_certificate_in_chain(
         is_ca,
         chain_role,
         sha256_fingerprint: Some(fingerprint),
+        public_key_sha256: Some(spki_fp),
         parse_note,
         signature_algorithm,
         common_name,
@@ -335,116 +352,163 @@ pub fn inspect_openssh_public_key_line_with_context(
         algorithm,
         key_size_bits,
         context_kind,
-        sha256_fingerprint: Some(fp),
+        sha256_fingerprint: Some(fp.clone()),
+        public_key_sha256: Some(fp),
         parse_note,
         subject: comment,
         ..Default::default()
     })
 }
 
-/// Inspects a private key file inside a `Zeroizing` buffer, measuring the exact PKCS#1 / PKCS#8 / OpenSSH
-/// public modulus bit length when unencrypted and leaving `key_size_bits: None` with an explicit diagnostic
-/// note if encrypted or malformed. Never retains or emits private key material.
-pub fn inspect_private_key_header_zeroized(
-    raw_bytes: Zeroizing<Vec<u8>>,
-) -> Option<PublicKeyInventory> {
+/// Inspects all private-key PEM blocks (or a single binary PKCS#1 DER key) inside a `Zeroizing` buffer,
+/// measuring exact PKCS#1 / PKCS#8 / OpenSSH public modulus bit lengths when unencrypted and leaving
+/// `key_size_bits: None` with an explicit diagnostic note if encrypted or malformed.
+/// Never retains or emits private key material.
+pub fn inspect_private_keys_zeroized(raw_bytes: Zeroizing<Vec<u8>>) -> Vec<PublicKeyInventory> {
     let text = match core::str::from_utf8(&raw_bytes) {
         Ok(s) => s,
         Err(_) => {
-            // Try raw binary PKCS#1 DER RSAPrivateKey if not UTF-8 PEM
-            return match parse_pkcs1_rsa_modulus_bits(&raw_bytes) {
-                Ok(bits) => Some(PublicKeyInventory {
+            return match parse_pkcs1_rsa_modulus_info(&raw_bytes) {
+                Ok((bits, mod_fp)) => vec![PublicKeyInventory {
                     algorithm: "RSA".to_string(),
                     key_size_bits: Some(bits),
                     context_kind: KeyContextKind::PrivateKeyFile,
+                    sha256_fingerprint: Some(mod_fp.clone()),
+                    public_key_sha256: Some(mod_fp),
                     subject: Some("DER PKCS#1 RSA Private Key".to_string()),
                     ..Default::default()
-                }),
-                Err(_) => None,
+                }],
+                Err(_) => Vec::new(),
             };
         }
     };
 
-    if text.contains("BEGIN OPENSSH PRIVATE KEY") {
-        let body: String = text.lines().filter(|l| !l.starts_with("-----")).collect();
-        let decoded = match base64::engine::general_purpose::STANDARD.decode(body) {
-            Ok(d) => Zeroizing::new(d),
-            Err(_) => {
-                return Some(unknown_private_key(
-                    "OpenSSH-Private-Key",
-                    "Malformed base64 body in OpenSSH private key",
-                ));
+    let mut out = Vec::new();
+    let mut current_label: Option<String> = None;
+    let mut current_block = Zeroizing::new(String::new());
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if current_label.is_none() {
+            if let Some(rest) = trimmed.strip_prefix("-----BEGIN ") {
+                if let Some(label) = rest.strip_suffix("-----") {
+                    if label.ends_with("PRIVATE KEY") {
+                        current_label = Some(label.to_string());
+                        current_block.clear();
+                        current_block.push_str(trimmed);
+                        current_block.push('\n');
+                    }
+                }
             }
-        };
-        return Some(
-            parse_openssh_privkey_public_section(&decoded).unwrap_or_else(|| {
-                unknown_private_key(
-                    "OpenSSH-Private-Key",
-                    "Truncated or unsupported OpenSSH private key public header",
-                )
-            }),
-        );
+        } else if let Some(lbl) = current_label.as_deref() {
+            current_block.push_str(trimmed);
+            current_block.push('\n');
+            let end_line = format!("-----END {lbl}-----");
+            if trimmed == end_line {
+                if let Some(inv) = inspect_single_pem_private_key_block(lbl, &current_block) {
+                    out.push(inv);
+                }
+                current_label = None;
+                current_block.clear();
+            }
+        }
     }
 
-    if text.contains("BEGIN ENCRYPTED PRIVATE KEY") {
-        return Some(unknown_private_key(
+    // Handle truncated PEM block where BEGIN ... PRIVATE KEY had no matching END marker
+    if let Some(lbl) = current_label {
+        if let Some(inv) = inspect_single_pem_private_key_block(&lbl, &current_block) {
+            out.push(inv);
+        }
+    }
+
+    out
+}
+
+/// Single-key convenience wrapper around [`inspect_private_keys_zeroized`].
+pub fn inspect_private_key_header_zeroized(
+    raw_bytes: Zeroizing<Vec<u8>>,
+) -> Option<PublicKeyInventory> {
+    inspect_private_keys_zeroized(raw_bytes).into_iter().next()
+}
+
+fn inspect_single_pem_private_key_block(label: &str, block: &str) -> Option<PublicKeyInventory> {
+    match label {
+        "OPENSSH PRIVATE KEY" => {
+            let body: String = block.lines().filter(|l| !l.starts_with("-----")).collect();
+            let decoded = match base64::engine::general_purpose::STANDARD.decode(body) {
+                Ok(d) => Zeroizing::new(d),
+                Err(_) => {
+                    return Some(unknown_private_key(
+                        "OpenSSH-Private-Key",
+                        "Malformed base64 body in OpenSSH private key",
+                    ));
+                }
+            };
+            Some(
+                parse_openssh_privkey_public_section(&decoded).unwrap_or_else(|| {
+                    unknown_private_key(
+                        "OpenSSH-Private-Key",
+                        "Truncated or unsupported OpenSSH private key public header",
+                    )
+                }),
+            )
+        }
+        "ENCRYPTED PRIVATE KEY" => Some(unknown_private_key(
             "PKCS8-Encrypted",
             "PKCS#8 private key is encrypted; algorithm and key size cannot be measured without passphrase",
-        ));
-    }
-
-    if text.contains("BEGIN RSA PRIVATE KEY") {
-        if text.contains("ENCRYPTED") || text.contains("DEK-Info:") {
-            return Some(unknown_private_key(
-                "RSA",
-                "PEM RSA private key is encrypted (Proc-Type: ENCRYPTED); modulus bit length cannot be measured without passphrase",
-            ));
-        }
-        return Some(
-            match decode_pem_body_zeroized(text, "BEGIN RSA PRIVATE KEY", "END RSA PRIVATE KEY") {
-                Ok(der) => match parse_pkcs1_rsa_modulus_bits(&der) {
-                    Ok(bits) => PublicKeyInventory {
-                        algorithm: "RSA".to_string(),
-                        key_size_bits: Some(bits),
-                        context_kind: KeyContextKind::PrivateKeyFile,
-                        subject: Some("PEM PKCS#1 RSA Private Key (modulus measured)".to_string()),
-                        ..Default::default()
+        )),
+        "RSA PRIVATE KEY" => {
+            if block.contains("ENCRYPTED") || block.contains("DEK-Info:") {
+                return Some(unknown_private_key(
+                    "RSA",
+                    "PEM RSA private key is encrypted (Proc-Type: ENCRYPTED); modulus bit length cannot be measured without passphrase",
+                ));
+            }
+            Some(
+                match decode_pem_body_zeroized(block, "BEGIN RSA PRIVATE KEY", "END RSA PRIVATE KEY")
+                {
+                    Ok(der) => match parse_pkcs1_rsa_modulus_info(&der) {
+                        Ok((bits, mod_fp)) => PublicKeyInventory {
+                            algorithm: "RSA".to_string(),
+                            key_size_bits: Some(bits),
+                            context_kind: KeyContextKind::PrivateKeyFile,
+                            sha256_fingerprint: Some(mod_fp.clone()),
+                            public_key_sha256: Some(mod_fp),
+                            subject: Some("PEM PKCS#1 RSA Private Key (modulus measured)".to_string()),
+                            ..Default::default()
+                        },
+                        Err(reason) => unknown_private_key(
+                            "RSA",
+                            &format!("PKCS#1 RSA private key ASN.1 modulus parse failed: {reason}"),
+                        ),
                     },
-                    Err(reason) => unknown_private_key(
-                        "RSA",
-                        &format!("PKCS#1 RSA private key ASN.1 modulus parse failed: {reason}"),
-                    ),
+                    Err(reason) => unknown_private_key("RSA", &reason),
                 },
-                Err(reason) => unknown_private_key("RSA", &reason),
-            },
-        );
-    }
-
-    if text.contains("BEGIN PRIVATE KEY") {
-        return Some(
-            match decode_pem_body_zeroized(text, "BEGIN PRIVATE KEY", "END PRIVATE KEY") {
+            )
+        }
+        "PRIVATE KEY" => Some(
+            match decode_pem_body_zeroized(block, "BEGIN PRIVATE KEY", "END PRIVATE KEY") {
                 Ok(der) => parse_pkcs8_unencrypted_private_key(&der),
                 Err(reason) => unknown_private_key("PKCS8-Private-Key", &reason),
             },
-        );
-    }
-
-    if text.contains("BEGIN EC PRIVATE KEY") {
-        if text.contains("ENCRYPTED") || text.contains("DEK-Info:") {
-            return Some(unknown_private_key(
-                "ECDSA",
-                "PEM EC private key is encrypted; curve size cannot be measured without passphrase",
-            ));
+        ),
+        "EC PRIVATE KEY" => {
+            if block.contains("ENCRYPTED") || block.contains("DEK-Info:") {
+                return Some(unknown_private_key(
+                    "ECDSA",
+                    "PEM EC private key is encrypted; curve size cannot be measured without passphrase",
+                ));
+            }
+            Some(
+                match decode_pem_body_zeroized(block, "BEGIN EC PRIVATE KEY", "END EC PRIVATE KEY")
+                {
+                    Ok(der) => parse_sec1_ec_private_key(&der),
+                    Err(reason) => unknown_private_key("ECDSA", &reason),
+                },
+            )
         }
-        return Some(
-            match decode_pem_body_zeroized(text, "BEGIN EC PRIVATE KEY", "END EC PRIVATE KEY") {
-                Ok(der) => parse_sec1_ec_private_key(&der),
-                Err(reason) => unknown_private_key("ECDSA", &reason),
-            },
-        );
+        _ => None,
     }
-
-    None
 }
 
 fn unknown_private_key(algorithm: &str, reason: &str) -> PublicKeyInventory {
@@ -528,6 +592,10 @@ fn read_der_tlv(input: &[u8]) -> Result<(u8, &[u8], &[u8]), &'static str> {
 /// Parses RFC 8017 PKCS#1 `RSAPrivateKey ::= SEQUENCE { version INTEGER, modulus INTEGER, ... }`
 /// and computes the exact bit length of `modulus` without reading private exponents or primes.
 pub fn parse_pkcs1_rsa_modulus_bits(der: &[u8]) -> Result<u32, &'static str> {
+    parse_pkcs1_rsa_modulus_info(der).map(|(bits, _)| bits)
+}
+
+fn parse_pkcs1_rsa_modulus_info(der: &[u8]) -> Result<(u32, String), &'static str> {
     let (seq_tag, seq_body, _) = read_der_tlv(der)?;
     if seq_tag != 0x30 {
         return Err("expected outer ASN.1 SEQUENCE (0x30)");
@@ -544,7 +612,8 @@ pub fn parse_pkcs1_rsa_modulus_bits(der: &[u8]) -> Result<u32, &'static str> {
     if bits < 128 {
         return Err("RSA modulus implausibly small (< 128 bits)");
     }
-    Ok(bits)
+    let nz_idx = mod_bytes.iter().position(|&b| b != 0).unwrap_or(0);
+    Ok((bits, sha256_hex(&mod_bytes[nz_idx..])))
 }
 
 /// Parses RFC 5208 unencrypted PKCS#8 `PrivateKeyInfo` to extract RSA modulus bit length or Ed25519/ECDSA metadata.
@@ -573,11 +642,13 @@ fn parse_pkcs8_unencrypted_private_key(der: &[u8]) -> PublicKeyInventory {
 
         // rsaEncryption OID: 1.2.840.113549.1.1.1 -> 2A 86 48 86 F7 0D 01 01 01
         if oid_bytes == OID_RSA_ENCRYPTION {
-            let bits = parse_pkcs1_rsa_modulus_bits(pk_octet)?;
+            let (bits, mod_fp) = parse_pkcs1_rsa_modulus_info(pk_octet)?;
             return Ok(PublicKeyInventory {
                 algorithm: "RSA".to_string(),
                 key_size_bits: Some(bits),
                 context_kind: KeyContextKind::PrivateKeyFile,
+                sha256_fingerprint: Some(mod_fp.clone()),
+                public_key_sha256: Some(mod_fp),
                 subject: Some("PEM PKCS#8 RSA Private Key (modulus measured)".to_string()),
                 ..Default::default()
             });
@@ -746,7 +817,8 @@ fn parse_openssh_privkey_public_section(decoded: &[u8]) -> Option<PublicKeyInven
         algorithm: alg,
         key_size_bits: bits,
         context_kind: KeyContextKind::SshHostOrAuthorizedKey,
-        sha256_fingerprint: Some(fp),
+        sha256_fingerprint: Some(fp.clone()),
+        public_key_sha256: Some(fp),
         parse_note: note,
         subject: Some("OpenSSH Private Key (public header)".to_string()),
         ..Default::default()
@@ -798,6 +870,14 @@ mod tests {
         assert_eq!(k2048.algorithm, "RSA");
         assert_eq!(k2048.key_size_bits, Some(2048));
         assert!(k2048.parse_note.is_none());
+
+        // Multi-key PEM bundle must inspect EVERY private key block, not just the first
+        let mut combined = make_synthetic_pkcs1_rsa_pem(1024).to_vec();
+        combined.extend_from_slice(&make_synthetic_pkcs1_rsa_pem(2048));
+        let keys = inspect_private_keys_zeroized(Zeroizing::new(combined));
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0].key_size_bits, Some(1024));
+        assert_eq!(keys[1].key_size_bits, Some(2048));
     }
 
     #[test]
@@ -809,7 +889,7 @@ mod tests {
             san_dns_names: &["*.example.com", "example.com"],
             ..Default::default()
         });
-        let leaf = inspect_der_certificate_in_chain(&leaf_der, 0, 3).unwrap();
+        let leaf = inspect_der_certificate_in_chain(&leaf_der, 0).unwrap();
         assert!(!leaf.is_ca);
         assert_eq!(leaf.chain_role, CertChainRole::Leaf);
         assert!(hostname_matches_cert("api.example.com", &leaf));
@@ -825,7 +905,7 @@ mod tests {
             san_dns_names: &[],
             ..Default::default()
         });
-        let root = inspect_der_certificate_in_chain(&root_der, 2, 3).unwrap();
+        let root = inspect_der_certificate_in_chain(&root_der, 2).unwrap();
         assert!(root.is_ca);
         assert_eq!(root.chain_role, CertChainRole::RootCa);
     }

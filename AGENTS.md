@@ -38,8 +38,8 @@ sentinel scan -t example.com:443 -m audit --fail-on high -f json -o gated.json
 |:---------:|-----------|:-----------------------------:|
 | `0` | Scan finished; `--fail-on` was omitted (report-only default), or zero findings met `--fail-on` and every target completed. | Yes |
 | `1` | `--fail-on <info\|low\|medium\|high\|critical>` was set and at least one finding met or exceeded that severity. | Yes (flushed before exit) |
-| `2` | Invalid CLI flags or malformed TOML `--config` file. | No |
-| `3` | Operational or incomplete scan error: unreadable/missing `--local` path, serialization/write failure, or `--fail-on` active when a target failed, was IP-blocked, or returned `Incomplete` / `StubPending` certificate status without a prior exit-`1` finding. | Yes (unless output I/O itself failed) |
+| `2` | Invalid CLI flags or malformed [TOML](https://toml.io/) `--config` file. | No |
+| `3` | Operational or incomplete scan error: unreadable/missing `--local` path (`PermissionDenied` / `OversizedFile`), serialization/write failure, or `--fail-on` active when a target failed, was IP-blocked, or returned `Incomplete` / `StubPending` certificate status without a prior exit-`1` finding. | Yes (unless output I/O itself failed) |
 
 ### 3. Rules for Interpreting Scan Output (Do Not Hallucinate Missing Measurements)
 - **Unknown Key Sizes (`key_size_bits: null`):** Encrypted PEM/PKCS#8 keys and malformed key structures emit `UNVERIFIED-KEY-SIZE-UNKNOWN` (`INFO`) with the reason in `parse_note` / `summary`. Report the key size as unknown; never assume `2048` bits.
@@ -65,10 +65,11 @@ sentinel scan -t example.com:443 -m audit --fail-on high -f json -o gated.json
 | `sentinel-rules` | `crates/sentinel-rules` | Embedded databases (`data/algorithms.json`, `compliance.json`, `breadcrumbs.json`) separating [NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/ipd) (Level 3) from [NSA CNSA 2.0](https://www.nsa.gov/Cybersecurity/Post-Quantum-Cybersecurity-Resources/) (Level 5), context-specific remediation (`X509Certificate` vs `SshHostOrAuthorizedKey` vs `SshKnownHosts` vs `PrivateKeyFile`), and per-`(target, sha256_fingerprint)` cert deduplication. |
 | `sentinel-scanner` | `crates/sentinel-scanner` | Imperative shell: `net_shell.rs` (sole production module allowed `TcpStream`), `engine.rs` (refused vs timeout `<= 2` vs protocol-rejection state machine + dual-stack fallback), and `local_fs.rs` (`O_NOFOLLOW` / Windows reparse-point guards + `Zeroizing<Vec<u8>>`). |
 | `sentinel-output` | `crates/sentinel-output` | [OWASP CycloneDX 1.6 CBOM](https://github.com/CycloneDX/specification), [OASIS SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html), JSON, and terminal serializers. |
-| `sentinel-cli` | `crates/sentinel-cli` | [Clap](https://github.com/clap-rs/clap) CLI binary, TOML config loader, `--fail-on` exit-code evaluator, and Linux [Landlock](https://landlock.io/) (`rust-landlock`) `--local` sandbox. |
+| `sentinel-cli` | `crates/sentinel-cli` | [Clap](https://github.com/clap-rs/clap) CLI binary, [TOML](https://toml.io/) config loader, `--fail-on` exit-code evaluator, and Linux [Landlock](https://landlock.io/) ([`rust-landlock`](https://github.com/landlock-lsm/rust-landlock)) `--local` sandbox. |
+| `sentinel-testgen` | `crates/sentinel-testgen` | Internal (`publish = false`) zero-real-key synthetic ASN.1 DER, X.509, PKCS#1, and [OpenSSH](https://www.openssh.com/) fixture builders shared across unit tests, examples, and benchmarks. |
 
 ### 2. Non-Negotiable Architectural & Security Guardrails
-1. **Zero `unsafe` Code:** `[workspace.lints.rust] unsafe_code = "forbid"` is set workspace-wide. Do not weaken it or add C/OpenSSL FFI crates.
+1. **Zero `unsafe` Code:** `[workspace.lints.rust] unsafe_code = "forbid"` is set workspace-wide (`rust-version = "1.85"`). Do not weaken it or add C/[OpenSSL](https://www.openssl.org/) FFI crates.
 2. **Capability-Gated Network I/O (`clippy.toml` & `deny.toml`):**
    - `std::net::{TcpStream, TcpListener, UdpSocket}` and `std::process::Command` are compiler-banned in all library/binary production targets outside `crates/sentinel-scanner/src/net_shell.rs`.
    - Every public socket function in `net_shell.rs` must consume `(SafeSocketAddr, ConnectionPermit, ProbeSlot)` by value.
@@ -100,7 +101,9 @@ sentinel scan -t example.com:443 -m audit --fail-on high -f json -o gated.json
 Run all commands from the repository root before opening or updating a pull request:
 
 ```bash
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo test --workspace
 cargo deny check licenses bans sources
 cargo vet --locked

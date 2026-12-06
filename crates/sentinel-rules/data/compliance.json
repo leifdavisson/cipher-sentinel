@@ -160,6 +160,72 @@
           "citation": "SP 800-52r2 §3.3.2 (Finite-field DH primes < 2048 bits disallowed; Logjam CVE-2015-4000)"
         }
       ]
+    },
+    {
+      "finding_id": "TLS-DEPRECATED-PROTOCOL-OR-BROKEN-CIPHER",
+      "frameworks": [
+        {
+          "framework": "NIST SP 800-52 Rev. 2 / RFC 8996",
+          "status": "DISALLOWED",
+          "deadline": "2021-03-01",
+          "citation": "RFC 8996 & SP 800-52r2 §3.1 (SSL 3.0, TLS 1.0, TLS 1.1, RC4, 3DES, NULL, and EXPORT ciphers prohibited)"
+        }
+      ]
+    },
+    {
+      "finding_id": "UNVERIFIED-KEY-SIZE-UNKNOWN",
+      "frameworks": [
+        {
+          "framework": "NIST SP 800-57 Part 1 Rev. 5",
+          "status": "INVENTORY_VERIFICATION_REQUIRED",
+          "deadline": "ONGOING",
+          "citation": "SP 800-57 Pt.1 §5.6 (Verify encrypted or opaque key material meets >= 112/128-bit security strength)"
+        }
+      ]
+    },
+    {
+      "finding_id": "CA-TRUST-WEAK-RSA-1024",
+      "frameworks": [
+        {
+          "framework": "NIST SP 800-131A Rev. 3 / CA/B Forum BR",
+          "status": "DISALLOWED",
+          "deadline": "2014-01-01",
+          "citation": "CA/B Forum BR §6.1.5 (Root and Subordinate CA RSA keys < 2048 bits prohibited)"
+        }
+      ]
+    },
+    {
+      "finding_id": "CERT-NOT-YET-VALID",
+      "frameworks": [
+        {
+          "framework": "RFC 5280 §4.1.2.5",
+          "status": "NON-COMPLIANT",
+          "deadline": "IMMEDIATE",
+          "citation": "RFC 5280 §6.1.3 (Certificates prior to notBefore validity timestamp MUST NOT be trusted)"
+        }
+      ]
+    },
+    {
+      "finding_id": "CERT-EXPIRING-SOON",
+      "frameworks": [
+        {
+          "framework": "PCI DSS 4.0 / CA/B Forum Operational Hygiene",
+          "status": "RENEWAL_DUE",
+          "deadline": "30_DAYS",
+          "citation": "PCI DSS 4.0 Req 4.2.1 (Maintain uninterrupted valid TLS certificates across active endpoints)"
+        }
+      ]
+    },
+    {
+      "finding_id": "CERT-HOSTNAME-MISMATCH",
+      "frameworks": [
+        {
+          "framework": "RFC 6125 / CA/B Forum BR §7.1.4.2",
+          "status": "NON-COMPLIANT",
+          "deadline": "IMMEDIATE",
+          "citation": "RFC 6125 §6 (Presented dNSName SubjectAltName MUST match target reference identifier)"
+        }
+      ]
     }
   ]
 }

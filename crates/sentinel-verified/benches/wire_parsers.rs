@@ -9,6 +9,7 @@ use std::time::Instant;
 use sentinel_verified::ssh_wire::{build_ssh_kexinit_packet, validate_ssh_kexinit_slices};
 use sentinel_verified::tls_wire::{
     parse_certificate_message_der_list, parse_server_hello_body, parse_tls12_server_key_exchange,
+    Tls12KeyExchangeAlg,
 };
 
 fn bench_op<F: FnMut()>(label: &str, iterations: u64, mut f: F) {
@@ -58,7 +59,10 @@ fn main() {
         },
     );
     bench_op("parse_tls12_server_key_exchange (ECDHE)", 500_000, || {
-        let _ = black_box(parse_tls12_server_key_exchange(black_box(&ske_ecdhe), true));
+        let _ = black_box(parse_tls12_server_key_exchange(
+            black_box(&ske_ecdhe),
+            Tls12KeyExchangeAlg::Ecdhe,
+        ));
     });
     bench_op("validate_ssh_kexinit_slices (RFC 4253)", 200_000, || {
         let _ = black_box(validate_ssh_kexinit_slices(black_box(&ssh_pkt)));

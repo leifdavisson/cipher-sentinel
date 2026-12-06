@@ -192,7 +192,7 @@
       }
     ]
   },
-  "LEGACY-PROTOCOL-OR-BROKEN-CIPHER": {
+  "TLS-DEPRECATED-PROTOCOL-OR-BROKEN-CIPHER": {
     "severity": "CRITICAL",
     "summary": "TLS endpoint accepted a broken cipher (NULL, EXPORT, RC4, 3DES) or deprecated protocol (SSL 3.0, TLS 1.0, TLS 1.1).",
     "steps": [
@@ -212,8 +212,15 @@
       {
         "order": 1,
         "os": "linux/macos",
-        "action": "Remove ssh-dss and *-sha1 KexAlgorithms in OpenSSH, Junos, Arista EOS, or MikroTik RouterOS management SSH configurations.",
-        "command": "# OpenSSH /etc/ssh/sshd_config:\nKexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256\nHostKeyAlgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256\n# RouterOS: /ip ssh set strong-crypto=yes",
+        "action": "Remove ssh-dss and *-sha1 KexAlgorithms in OpenSSH sshd_config.",
+        "command": "# OpenSSH /etc/ssh/sshd_config:\nKexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256\nHostKeyAlgorithms ssh-ed25519,rsa-sha2-512,rsa-sha2-256",
+        "verification": "sshd -t && systemctl reload sshd"
+      },
+      {
+        "order": 2,
+        "os": "network-os",
+        "action": "On Juniper Junos, Arista EOS, or MikroTik RouterOS appliances, restrict management SSH KEX and host-key algorithms to curve25519/SHA-2.",
+        "command": "# Junos: set system services ssh key-exchange curve25519-sha256 && set system services ssh hostkey-algorithm ssh-ed25519\n# Arista EOS: management ssh -> key-exchange curve25519-sha256\n# RouterOS: /ip ssh set strong-crypto=yes",
         "verification": "sentinel scan --target ssh://<HOST>:22 --mode audit"
       }
     ]
@@ -267,6 +274,19 @@
         "action": "Verify NTP clock synchronization on both host and target endpoint and inspect certificate validity window.",
         "command": "timedatectl status",
         "verification": "Confirm system UTC clock matches NTP and falls within certificate validity dates."
+      }
+    ]
+  },
+  "CERT-EXPIRING-SOON": {
+    "severity": "LOW",
+    "summary": "Leaf X.509 certificate expires within 30 days. Verify automated ACME/PKI renewal before expiration.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Confirm scheduled ACME renewal timer or enterprise PKI rotation is active and succeeds on dry-run.",
+        "command": "certbot renew --dry-run  # Or inspect dates: openssl x509 -in <CERT_PATH> -noout -dates",
+        "verification": "Renewed certificate extends notValidAfter > 30 days out."
       }
     ]
   },

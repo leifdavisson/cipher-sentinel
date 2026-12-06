@@ -132,6 +132,8 @@ pub struct Finding {
     pub finding_id: String,
     pub severity: Severity,
     pub location: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
     pub asset_name: String,
     pub primitive: String,
     pub key_size_bits: Option<u32>,
@@ -163,6 +165,20 @@ struct PendingProtoFinding {
     classical: u16,
     probe_labels: Vec<String>,
 }
+
+struct FindingSpec<'a> {
+    finding_id: &'a str,
+    location: &'a str,
+    line: Option<u32>,
+    asset_name: &'a str,
+    primitive: &'a str,
+    key_size_bits: Option<u32>,
+    qlevel: u8,
+    classical: u16,
+    extra_note: Option<&'a str>,
+}
+
+const THIRTY_DAYS_SECS: i64 = 30 * 86_400;
 
 impl RulesEngine {
     pub fn load_embedded() -> Result<Self, RulesError> {
@@ -234,7 +250,7 @@ impl RulesEngine {
             // 1a. Deprecated protocol version (< TLS 1.2) — deduplicated per negotiated version across probes
             if probe.negotiated_version_code < 0x0303 {
                 push_proto(
-                    "LEGACY-PROTOCOL-OR-BROKEN-CIPHER",
+                    "TLS-DEPRECATED-PROTOCOL-OR-BROKEN-CIPHER",
                     probe.negotiated_version.clone(),
                     "protocol",
                     None,
@@ -247,7 +263,7 @@ impl RulesEngine {
             // 1b. Broken cipher suite (NULL/EXPORT/RC4/3DES) — evaluated independently even on < TLS 1.2
             if probe.cipher.posture == CipherPosture::BrokenCritical {
                 push_proto(
-                    "LEGACY-PROTOCOL-OR-BROKEN-CIPHER",
+                    "TLS-DEPRECATED-PROTOCOL-OR-BROKEN-CIPHER",
                     format!("{} / {}", probe.negotiated_version, probe.cipher.iana_name),
                     "protocol",
                     None,
@@ -302,17 +318,17 @@ impl RulesEngine {
 
         for p in proto_map {
             let evidence = format!("Accepted during probe(s): {}", p.probe_labels.join("; "));
-            findings.push(self.build_finding(
-                p.finding_id,
-                target,
-                &p.asset_name,
-                p.primitive,
-                p.key_size_bits,
-                p.qlevel,
-                p.classical,
-                Some(&evidence),
-                None,
-            ));
+            findings.push(self.build_finding(FindingSpec {
+                finding_id: p.finding_id,
+                location: target,
+                line: None,
+                asset_name: &p.asset_name,
+                primitive: p.primitive,
+                key_size_bits: p.key_size_bits,
+                qlevel: p.qlevel,
+                classical: p.classical,
+                extra_note: Some(&evidence),
+            }));
         }
 
         // 4. Target-level PQC Hybrid KEX check across all succeeded TLS probes
@@ -326,17 +342,17 @@ impl RulesEngine {
                 .negotiated_group
                 .as_deref()
                 .unwrap_or("non-PQC-KEX");
-            findings.push(self.build_finding(
-                "MISSING-PQC-HYBRID-KEX-TLS",
-                target,
-                &format!("{} ({group_desc})", best_probe.negotiated_version),
-                "key-agree",
-                Some(256),
-                0,
-                128,
-                best_probe.tls13_cert_stub_note.as_deref(),
-                None,
-            ));
+            findings.push(self.build_finding(FindingSpec {
+                finding_id: "MISSING-PQC-HYBRID-KEX-TLS",
+                location: target,
+                line: None,
+                asset_name: &format!("{} ({group_desc})", best_probe.negotiated_version),
+                primitive: "key-agree",
+                key_size_bits: Some(256),
+                qlevel: 0,
+                classical: 128,
+                extra_note: best_probe.tls13_cert_stub_note.as_deref(),
+            }));
         }
 
         // 5. Consolidate certificate findings per `(target, sha256_fingerprint)` & check leaf SAN hostname
@@ -345,12 +361,7 @@ impl RulesEngine {
 
         for probe in probes {
             for (idx, cert) in probe.certificates.iter().enumerate() {
-                let dedup_id = cert.sha256_fingerprint.clone().unwrap_or_else(|| {
-                    format!(
-                        "{}:{:?}:{:?}",
-                        cert.algorithm, cert.key_size_bits, cert.subject
-                    )
-                });
+                let dedup_id = cert.dedup_key();
                 if seen_cert_keys.insert(dedup_id.clone()) {
                     findings.extend(self.evaluate_public_key_at(target, cert, now_unix));
                 }
@@ -371,19 +382,19 @@ impl RulesEngine {
                     } else {
                         format!("subject={:?}", cert.subject)
                     };
-                    findings.push(self.build_finding(
-                        "CERT-HOSTNAME-MISMATCH",
-                        target,
-                        &format_cert_asset_label(cert),
-                        "signature",
-                        cert.key_size_bits,
-                        0,
-                        112,
-                        Some(&format!(
+                    findings.push(self.build_finding(FindingSpec {
+                        finding_id: "CERT-HOSTNAME-MISMATCH",
+                        location: target,
+                        line: None,
+                        asset_name: &format_cert_asset_label(cert),
+                        primitive: "signature",
+                        key_size_bits: cert.key_size_bits,
+                        qlevel: 0,
+                        classical: 112,
+                        extra_note: Some(&format!(
                             "Expected SNI '{expected}', certificate presented {presented}"
                         )),
-                        None,
-                    ));
+                    }));
                 }
             }
         }
@@ -409,36 +420,45 @@ impl RulesEngine {
                 ssh.supports_ed25519_hostkey,
                 ssh.offers_legacy_ssh_rsa
             );
-            findings.push(self.build_finding(
-                "SSH-LEGACY-RSA-OR-MISSING-MLKEM",
-                target,
-                &detail,
-                "protocol",
-                None,
-                0,
-                112,
-                None,
-                None,
-            ));
+            findings.push(self.build_finding(FindingSpec {
+                finding_id: "SSH-LEGACY-RSA-OR-MISSING-MLKEM",
+                location: target,
+                line: None,
+                asset_name: &detail,
+                primitive: "protocol",
+                key_size_bits: None,
+                qlevel: 0,
+                classical: 112,
+                extra_note: None,
+            }));
         }
         if ssh.offers_legacy_dsa_or_sha1_kex {
-            findings.push(self.build_finding(
-                "SSH-DEPRECATED-DSA-OR-SHA1-KEX",
-                target,
-                &format!("{} (SSH DSA / SHA-1 KEX enabled)", ssh.server_banner),
-                "key-agree",
-                Some(1024),
-                0,
-                80,
-                None,
-                None,
-            ));
+            findings.push(self.build_finding(FindingSpec {
+                finding_id: "SSH-DEPRECATED-DSA-OR-SHA1-KEX",
+                location: target,
+                line: None,
+                asset_name: &format!("{} (SSH DSA / SHA-1 KEX enabled)", ssh.server_banner),
+                primitive: "key-agree",
+                key_size_bits: Some(1024),
+                qlevel: 0,
+                classical: 80,
+                extra_note: None,
+            }));
         }
         findings
     }
 
     pub fn evaluate_public_key(&self, location: &str, key: &PublicKeyInventory) -> Vec<Finding> {
-        self.evaluate_public_key_at(location, key, Utc::now().timestamp())
+        self.evaluate_public_key_with_line_at(location, None, key, Utc::now().timestamp())
+    }
+
+    pub fn evaluate_public_key_with_line(
+        &self,
+        location: &str,
+        line: Option<u32>,
+        key: &PublicKeyInventory,
+    ) -> Vec<Finding> {
+        self.evaluate_public_key_with_line_at(location, line, key, Utc::now().timestamp())
     }
 
     pub fn evaluate_public_key_at(
@@ -447,21 +467,31 @@ impl RulesEngine {
         key: &PublicKeyInventory,
         now_unix: i64,
     ) -> Vec<Finding> {
+        self.evaluate_public_key_with_line_at(location, None, key, now_unix)
+    }
+
+    pub fn evaluate_public_key_with_line_at(
+        &self,
+        location: &str,
+        line: Option<u32>,
+        key: &PublicKeyInventory,
+        now_unix: i64,
+    ) -> Vec<Finding> {
         let mut out = Vec::new();
 
         // 1. Never infer a key size when `key_size_bits` is unknown (`None`): report honestly why!
         let Some(bits) = key.key_size_bits else {
-            out.push(self.build_finding(
-                "UNVERIFIED-KEY-SIZE-UNKNOWN",
+            out.push(self.build_finding(FindingSpec {
+                finding_id: "UNVERIFIED-KEY-SIZE-UNKNOWN",
                 location,
-                &format!("{} (size unknown)", key.algorithm),
-                "other",
-                None,
-                0,
-                0,
-                key.parse_note.as_deref().or(key.subject.as_deref()),
-                None,
-            ));
+                line,
+                asset_name: &format!("{} (size unknown)", key.algorithm),
+                primitive: "other",
+                key_size_bits: None,
+                qlevel: 0,
+                classical: 0,
+                extra_note: key.parse_note.as_deref().or(key.subject.as_deref()),
+            }));
             return out;
         };
 
@@ -472,25 +502,39 @@ impl RulesEngine {
                     key.chain_role,
                     CertChainRole::IntermediateCa | CertChainRole::RootCa
                 ));
+        let is_root_ca = is_x509 && key.chain_role == CertChainRole::RootCa;
 
-        // 2. X.509 Certificate Validity Window Checks (`not_after < now` or `not_before > now`)
-        // Applied to server Leaf certificates and Intermediate CAs in active TLS chains; skipped for
-        // dormant historical Root CAs inside OS `/etc/pki` bundles unless leaf/non-CA.
-        if is_x509 && !is_ca_cert {
+        // 2. X.509 Certificate Validity Window Checks:
+        //    - `CERT-EXPIRED` / `CERT-NOT-YET-VALID` apply to Leaf AND Intermediate CA certificates
+        //      (skipping self-signed `RootCa` anchors in OS trust bundles).
+        //    - `CERT-EXPIRING-SOON` (`<= 30 days`) applies strictly to `!is_ca_cert` Leaf certificates.
+        if is_x509 && !is_root_ca {
             if let Some(na) = key.not_after_unix {
+                let exp_str = key.not_after_rfc3339.as_deref().unwrap_or("timestamp");
                 if na < now_unix {
-                    let exp_str = key.not_after_rfc3339.as_deref().unwrap_or("past timestamp");
-                    out.push(self.build_finding(
-                        "CERT-EXPIRED",
+                    out.push(self.build_finding(FindingSpec {
+                        finding_id: "CERT-EXPIRED",
                         location,
-                        &format_cert_asset_label(key),
-                        "signature",
-                        Some(bits),
-                        0,
-                        0,
-                        Some(&format!("notValidAfter={exp_str}")),
-                        None,
-                    ));
+                        line,
+                        asset_name: &format_cert_asset_label(key),
+                        primitive: "signature",
+                        key_size_bits: Some(bits),
+                        qlevel: 0,
+                        classical: 0,
+                        extra_note: Some(&format!("notValidAfter={exp_str}")),
+                    }));
+                } else if !is_ca_cert && na <= now_unix.saturating_add(THIRTY_DAYS_SECS) {
+                    out.push(self.build_finding(FindingSpec {
+                        finding_id: "CERT-EXPIRING-SOON",
+                        location,
+                        line,
+                        asset_name: &format_cert_asset_label(key),
+                        primitive: "signature",
+                        key_size_bits: Some(bits),
+                        qlevel: 0,
+                        classical: 112,
+                        extra_note: Some(&format!("notValidAfter={exp_str} (<= 30d)")),
+                    }));
                 }
             }
             if let Some(nb) = key.not_before_unix {
@@ -499,17 +543,17 @@ impl RulesEngine {
                         .not_before_rfc3339
                         .as_deref()
                         .unwrap_or("future timestamp");
-                    out.push(self.build_finding(
-                        "CERT-NOT-YET-VALID",
+                    out.push(self.build_finding(FindingSpec {
+                        finding_id: "CERT-NOT-YET-VALID",
                         location,
-                        &format_cert_asset_label(key),
-                        "signature",
-                        Some(bits),
-                        0,
-                        0,
-                        Some(&format!("notValidBefore={nb_str}")),
-                        None,
-                    ));
+                        line,
+                        asset_name: &format_cert_asset_label(key),
+                        primitive: "signature",
+                        key_size_bits: Some(bits),
+                        qlevel: 0,
+                        classical: 0,
+                        extra_note: Some(&format!("notValidBefore={nb_str}")),
+                    }));
                 }
             }
         }
@@ -521,34 +565,34 @@ impl RulesEngine {
         if key.algorithm == "RSA" || key.algorithm == "DSA" {
             if bits < 2048 {
                 if is_ca_cert {
-                    out.push(self.build_finding(
-                        "CA-TRUST-WEAK-RSA-1024",
+                    out.push(self.build_finding(FindingSpec {
+                        finding_id: "CA-TRUST-WEAK-RSA-1024",
                         location,
-                        &format_cert_asset_label(key),
-                        "signature",
-                        Some(bits),
-                        0,
-                        80,
-                        key.subject.as_deref(),
-                        None,
-                    ));
+                        line,
+                        asset_name: &format_cert_asset_label(key),
+                        primitive: "signature",
+                        key_size_bits: Some(bits),
+                        qlevel: 0,
+                        classical: 80,
+                        extra_note: key.subject.as_deref(),
+                    }));
                 } else {
                     let label = if is_x509 {
                         format_cert_asset_label(key)
                     } else {
                         format!("{}-{bits}", key.algorithm)
                     };
-                    out.push(self.build_finding(
-                        "RSA-1024-KEY-OR-CERT",
+                    out.push(self.build_finding(FindingSpec {
+                        finding_id: "RSA-1024-KEY-OR-CERT",
                         location,
-                        &label,
-                        "pke",
-                        Some(bits),
-                        0,
-                        80,
-                        key.subject.as_deref(),
-                        None,
-                    ));
+                        line,
+                        asset_name: &label,
+                        primitive: "pke",
+                        key_size_bits: Some(bits),
+                        qlevel: 0,
+                        classical: 80,
+                        extra_note: key.subject.as_deref(),
+                    }));
                 }
             } else if !is_ca_cert {
                 let rule_id = match key.context_kind {
@@ -562,60 +606,46 @@ impl RulesEngine {
                 } else {
                     format!("RSA-{bits}")
                 };
-                out.push(self.build_finding(
-                    rule_id,
+                out.push(self.build_finding(FindingSpec {
+                    finding_id: rule_id,
                     location,
-                    &label,
-                    "signature",
-                    Some(bits),
-                    0,
-                    if bits >= 3072 { 128 } else { 112 },
-                    key.subject.as_deref(),
-                    None,
-                ));
+                    line,
+                    asset_name: &label,
+                    primitive: "signature",
+                    key_size_bits: Some(bits),
+                    qlevel: 0,
+                    classical: if bits >= 3072 { 128 } else { 112 },
+                    extra_note: key.subject.as_deref(),
+                }));
             }
         }
 
         // 4. SHA-1 X.509 signature check (skip self-signed RootCA trust anchors whose self-signature is not relied upon for collision resistance)
         if let Some(sig) = &key.signature_algorithm {
-            if sig.contains("SHA1") && key.chain_role != CertChainRole::RootCa {
-                out.push(self.build_finding(
-                    "CERT-WEAK-SHA1-SIGNATURE",
+            if sig.contains("SHA1") && !is_root_ca {
+                out.push(self.build_finding(FindingSpec {
+                    finding_id: "CERT-WEAK-SHA1-SIGNATURE",
                     location,
-                    &format!("{} ({sig})", format_cert_asset_label(key)),
-                    "hash",
-                    Some(160),
-                    0,
-                    63,
-                    key.subject.as_deref(),
-                    None,
-                ));
+                    line,
+                    asset_name: &format!("{} ({sig})", format_cert_asset_label(key)),
+                    primitive: "hash",
+                    key_size_bits: Some(160),
+                    qlevel: 0,
+                    classical: 63,
+                    extra_note: key.subject.as_deref(),
+                }));
             }
         }
         out
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn build_finding(
-        &self,
-        finding_id: &str,
-        location: &str,
-        asset_name: &str,
-        primitive: &str,
-        key_size_bits: Option<u32>,
-        nist_quantum_security_level: u8,
-        classical_security_level: u16,
-        extra_note: Option<&str>,
-        severity_override: Option<Severity>,
-    ) -> Finding {
-        let bc = self.breadcrumbs.get(finding_id);
-        let severity = severity_override
-            .or_else(|| bc.map(|b| b.severity))
-            .unwrap_or(Severity::Medium);
+    fn build_finding(&self, spec: FindingSpec<'_>) -> Finding {
+        let bc = self.breadcrumbs.get(spec.finding_id);
+        let severity = bc.map(|b| b.severity).unwrap_or(Severity::Medium);
         let mut summary = bc
             .map(|b| b.summary.clone())
-            .unwrap_or_else(|| finding_id.to_string());
-        if let Some(note) = extra_note {
+            .unwrap_or_else(|| spec.finding_id.to_string());
+        if let Some(note) = spec.extra_note {
             summary.push_str(" [Evidence: ");
             summary.push_str(note);
             summary.push(']');
@@ -625,19 +655,20 @@ impl RulesEngine {
             .compliance
             .mappings
             .iter()
-            .find(|m| m.finding_id == finding_id)
+            .find(|m| m.finding_id == spec.finding_id)
             .map(|m| m.frameworks.clone())
             .unwrap_or_default();
 
         Finding {
-            finding_id: finding_id.to_string(),
+            finding_id: spec.finding_id.to_string(),
             severity,
-            location: location.to_string(),
-            asset_name: asset_name.to_string(),
-            primitive: primitive.to_string(),
-            key_size_bits,
-            nist_quantum_security_level,
-            classical_security_level,
+            location: spec.location.to_string(),
+            line: spec.line,
+            asset_name: spec.asset_name.to_string(),
+            primitive: spec.primitive.to_string(),
+            key_size_bits: spec.key_size_bits,
+            nist_quantum_security_level: spec.qlevel,
+            classical_security_level: spec.classical,
             summary,
             compliance,
             breadcrumbs: steps,
@@ -673,7 +704,21 @@ mod tests {
             .breadcrumbs
             .contains_key("SSH-DEPRECATED-DSA-OR-SHA1-KEX"));
         assert!(engine.breadcrumbs.contains_key("CERT-EXPIRED"));
+        assert!(engine.breadcrumbs.contains_key("CERT-EXPIRING-SOON"));
         assert!(engine.breadcrumbs.contains_key("TLS-WEAK-FFDHE-PARAMS"));
+
+        // Every rule ID in breadcrumbs.json MUST have a non-empty compliance.json mapping!
+        for rule_id in engine.breadcrumbs.keys() {
+            let mapped = engine
+                .compliance
+                .mappings
+                .iter()
+                .find(|m| &m.finding_id == rule_id);
+            assert!(
+                mapped.is_some_and(|m| !m.frameworks.is_empty()),
+                "rule `{rule_id}` is missing a non-empty compliance.json mapping"
+            );
+        }
     }
 
     #[test]
@@ -736,6 +781,21 @@ mod tests {
             san_dns_names: vec!["expired.example".to_string()],
             ..Default::default()
         };
+        let inter_expired_ca = PublicKeyInventory {
+            algorithm: "RSA".to_string(),
+            key_size_bits: Some(2048),
+            context_kind: KeyContextKind::X509Certificate,
+            is_ca: true,
+            chain_role: CertChainRole::IntermediateCa,
+            sha256_fingerprint: Some("sha256-inter-ccc".to_string()),
+            signature_algorithm: Some("SHA256withRSA".to_string()),
+            common_name: Some("Expired Intermediate CA".to_string()),
+            subject: Some("CN=Expired Intermediate CA".to_string()),
+            issuer: Some("CN=Root CA".to_string()),
+            not_after_rfc3339: Some("2022-01-01T00:00:00Z".to_string()),
+            not_after_unix: Some(1_640_995_200),
+            ..Default::default()
+        };
         let root_ca = PublicKeyInventory {
             algorithm: "RSA".to_string(),
             key_size_bits: Some(4096),
@@ -747,6 +807,7 @@ mod tests {
             common_name: Some("Root CA".to_string()),
             subject: Some("CN=Root CA".to_string()),
             issuer: Some("CN=Root CA".to_string()),
+            not_after_unix: Some(1_500_000_000), // Dormant historical RootCA expiry must NOT fire
             ..Default::default()
         };
 
@@ -761,7 +822,7 @@ mod tests {
             expected_sni: Some("wrong.example".to_string()),
             is_pqc_hybrid_kex: false,
             cert_status: CertCollectionStatus::Complete,
-            certificates: vec![leaf_cert.clone(), root_ca.clone()],
+            certificates: vec![leaf_cert.clone(), inter_expired_ca, root_ca.clone()],
             tls13_cert_stub_note: None,
         };
         let p2_dup = TlsProbeSummary {
@@ -773,14 +834,10 @@ mod tests {
         let consolidated =
             engine.evaluate_target_tls_probes_at("wrong.example:443", &[p1, p2_dup], now_unix);
 
-        // Must deduplicate identical TLS 1.0 / TLS_RSA_WITH_AES_128_CBC_SHA across p1 & p2_dup into 1 finding,
-        // AND STILL emit STATIC-RSA-TLS12 (no longer masked by `version < 0x0303`!),
-        // AND emit CERT-EXPIRED + CERT-HOSTNAME-MISMATCH,
-        // AND emit ONLY 1 RSA-CERT-ECDSA-MIGRATION (for Leaf RSA-2048, NOT for Root CA RSA-4096!).
         assert_eq!(
             consolidated
                 .iter()
-                .filter(|f| f.finding_id == "LEGACY-PROTOCOL-OR-BROKEN-CIPHER")
+                .filter(|f| f.finding_id == "TLS-DEPRECATED-PROTOCOL-OR-BROKEN-CIPHER")
                 .count(),
             1
         );
@@ -791,13 +848,24 @@ mod tests {
                 .count(),
             1
         );
+        // Both Leaf AND IntermediateCa expired (2), while RootCa historical expiry was skipped!
         assert_eq!(
             consolidated
                 .iter()
                 .filter(|f| f.finding_id == "CERT-EXPIRED")
                 .count(),
-            1
+            2
         );
+        // Check CERT-EXPIRING-SOON (<= 30 days) on a leaf cert
+        let soon_leaf = PublicKeyInventory {
+            not_after_unix: Some(now_unix + 10 * 86_400),
+            not_after_rfc3339: Some("2027-01-25T00:00:00Z".to_string()),
+            ..leaf_cert
+        };
+        let soon_findings = engine.evaluate_public_key_at("soon.example:443", &soon_leaf, now_unix);
+        assert!(soon_findings
+            .iter()
+            .any(|f| f.finding_id == "CERT-EXPIRING-SOON"));
         assert_eq!(
             consolidated
                 .iter()

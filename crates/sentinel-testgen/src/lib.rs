@@ -71,6 +71,19 @@ fn encode_rdn_cn(cn: &str) -> Vec<u8> {
     der_tlv(0x30, &set)
 }
 
+fn synthetic_rsa_modulus_bytes(bits: usize) -> Vec<u8> {
+    let byte_len = bits / 8;
+    let mut modulus = vec![0u8; byte_len + 1];
+    modulus[1] = 0x80;
+    modulus[byte_len] = 0x01;
+    modulus
+}
+
+/// Builds a default RSA-2048 synthetic leaf X.509 DER certificate.
+pub fn build_synthetic_x509_der_rsa2048() -> Vec<u8> {
+    build_synthetic_x509_der(&SyntheticCertSpec::default())
+}
+
 /// Builds a structurally valid X.509 v3 DER certificate with a synthetic non-prime RSA modulus,
 /// optional `BasicConstraints` (`CA:TRUE`/`FALSE`), and optional `SubjectAltName` DNS entries.
 pub fn build_synthetic_x509_der(spec: &SyntheticCertSpec<'_>) -> Vec<u8> {
@@ -103,9 +116,7 @@ pub fn build_synthetic_x509_der(spec: &SyntheticCertSpec<'_>) -> Vec<u8> {
     let rsa_alg = der_tlv(0x30, &rsa_alg_inner);
 
     let byte_len = spec.rsa_bits / 8;
-    let mut modulus = vec![0u8; byte_len + 1];
-    modulus[1] = 0x80;
-    modulus[byte_len] = 0x01;
+    let modulus = synthetic_rsa_modulus_bytes(spec.rsa_bits);
     let mut pkcs1_pub = der_tlv(0x02, &modulus);
     pkcs1_pub.extend_from_slice(&der_tlv(0x02, &[0x01, 0x00, 0x01]));
     let pkcs1_seq = der_tlv(0x30, &pkcs1_pub);
@@ -173,10 +184,7 @@ pub fn wrap_der_cert_pem(der: &[u8]) -> String {
 /// non-prime `0x80..01` modulus of `bits` length and zero real cryptographic key material.
 pub fn make_synthetic_pkcs1_rsa_pem(bits: usize) -> Zeroizing<Vec<u8>> {
     let ver = der_tlv(0x02, &[0x00]);
-    let byte_len = bits / 8;
-    let mut modulus = vec![0u8; byte_len + 1];
-    modulus[1] = 0x80;
-    modulus[byte_len] = 0x01;
+    let modulus = synthetic_rsa_modulus_bytes(bits);
     let mod_tlv = der_tlv(0x02, &modulus);
     let pub_exp = der_tlv(0x02, &[0x01, 0x00, 0x01]);
 
@@ -197,10 +205,7 @@ pub fn make_synthetic_ssh_rsa_pub(bits: usize, comment: &str) -> String {
     blob.extend_from_slice(b"ssh-rsa");
     blob.extend_from_slice(&3u32.to_be_bytes());
     blob.extend_from_slice(&[0x01, 0x00, 0x01]);
-    let byte_len = bits / 8;
-    let mut modulus = vec![0u8; byte_len + 1];
-    modulus[1] = 0x80;
-    modulus[byte_len] = 0x01;
+    let modulus = synthetic_rsa_modulus_bytes(bits);
     blob.extend_from_slice(&(modulus.len() as u32).to_be_bytes());
     blob.extend_from_slice(&modulus);
     format!(
