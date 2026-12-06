@@ -167,3 +167,17 @@ fn fail_on_returns_exit_code_3_on_incomplete_target_and_2_on_usage_error() {
 
     let _ = fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn report_only_scan_of_unscannable_target_exits_3_and_does_not_claim_no_findings() {
+    // 169.254.169.254 is always blocked by IP policy, so nothing is scanned. Without `--fail-on`
+    // this used to print "No cryptographic policy findings detected." and exit `0`.
+    let out = Command::new(sentinel_bin())
+        .args(["scan", "-t", "169.254.169.254:443"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("No cryptographic policy findings detected."));
+    assert!(stdout.contains("could not be scanned"));
+}

@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Failed, blocked or unreachable scans no longer read as clean:** When a network target could not be scanned (blocked by IP policy, refused, timed out), the terminal report printed `No cryptographic policy findings detected.` and the CLI exited `0`. The terminal and HTML reports now say how many targets could not be scanned and that the result is not clean, and a report-only scan (no `--fail-on`) exits `3` when no requested target could be scanned and no local asset was found. A partial failure in report-only mode still exits `0` but the report notes the missing targets; with `--fail-on`, exit codes are unchanged. New helpers: `TargetScanOutcome::was_not_scanned`, `ScanReport::unscanned_target_count`, `ScanReport::nothing_was_scanned`.
+
 ## [0.1.0-beta.1] - 2026-12-05
 
 ### Added
