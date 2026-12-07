@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0-beta.3] - 2026-12-06
+
 ### Security
 - **Linux Landlock Read-Only Filesystem Rules for `--local` & Mixed Scans:** Extended `sentinel-cli::sandbox` (`apply_local_only_sandbox`, `apply_fs_readonly_sandbox`) to enforce [Landlock](https://landlock.io/) ABI v4 `AccessFs::from_write` restrictions alongside network blocking on `--local`-only scans (and read-only filesystem enforcement on mixed `--target` + `--local` scans), permitting writes only to the `-o` output directory when specified and reporting the exact enforcement scope (`linux-landlock-net-blocked-fs-readonly[-except-output-dir]`).
 
