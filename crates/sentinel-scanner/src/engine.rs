@@ -17,7 +17,9 @@ use sentinel_core::ssh_prober::{
 use sentinel_core::tls_prober::{PreparedTlsProbe, TlsProbeSummary};
 use sentinel_rules::{Finding, RulesEngine};
 use sentinel_verified::ip_filter::{blocked_reason, IpPolicy};
-use sentinel_verified::permits::{ConnectionPermit, SafeSocketAddr, ScanMode, TargetBudget};
+use sentinel_verified::permits::{
+    ConnectionPermit, ProbeSlot, SafeSocketAddr, ScanMode, TargetBudget,
+};
 use sentinel_verified::rate_limiter::RateLimiter;
 use sentinel_verified::tls_wire::MAX_HANDSHAKE_BYTES;
 use serde::{Deserialize, Serialize};
@@ -213,16 +215,6 @@ impl SharedPacer {
         }
     }
 
-    /// `true` when the job-wide per-IP cap for `ip` is already used up (checked before a target
-    /// takes a slot from its own budget, so `connections_used` stays exact).
-    fn per_ip_exhausted(&self, ip: IpAddr) -> bool {
-        let Some(cap) = self.max_connections_per_ip else {
-            return false;
-        };
-        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.ip_connections.get(&ip).copied().unwrap_or(0) >= cap
-    }
-
     /// The job-wide per-IP cap (only meaningful when `acquire_for_ip` returned `None`).
     fn cap(&self) -> u32 {
         self.max_connections_per_ip.unwrap_or(u32::MAX)
@@ -310,6 +302,64 @@ pub fn merge_duplicate_targets(
     (kept, merged)
 }
 
+struct ProgressReporter {
+    emit: bool,
+    total: usize,
+    step: usize,
+    started: Instant,
+}
+
+impl ProgressReporter {
+    fn new(quiet: bool, total: usize) -> Self {
+        Self {
+            emit: !quiet && total > 1,
+            total,
+            step: (total / 4).clamp(8, 32),
+            started: Instant::now(),
+        }
+    }
+
+    fn report(&self, done: usize) {
+        if self.emit && (done.is_multiple_of(self.step) || done == self.total) {
+            eprintln!(
+                "[sentinel] Progress: {done}/{} targets complete ({:.1}s)",
+                self.total,
+                self.started.elapsed().as_secs_f64()
+            );
+        }
+    }
+}
+
+enum ProbeAcquire<'a> {
+    Ready(ProbeSlot, ConnectionPermit, IpLease<'a>),
+    TargetBudgetExhausted,
+    PerIpBudgetExhausted(String),
+}
+
+/// Acquires a per-target [`ProbeSlot`] together with a paced [`ConnectionPermit`] and [`IpLease`].
+///
+/// Order of checks avoids any TOCTOU race under `--concurrency > 1`:
+/// 1. Check `budget.issued() >= budget.mode().max_connections()` before touching `pacer`, so an
+///    exhausted target never consumes a job-wide per-IP slot.
+/// 2. Acquire `(permit, ip_lease)` from `pacer` *before* calling `budget.take_slot()`, so if
+///    another worker takes the last per-IP slot concurrently, `budget.issued()` is not overcounted.
+fn acquire_probe_slot<'a>(
+    budget: &mut TargetBudget,
+    pacer: &'a SharedPacer,
+    ip: IpAddr,
+) -> ProbeAcquire<'a> {
+    if budget.issued() >= budget.mode().max_connections() {
+        return ProbeAcquire::TargetBudgetExhausted;
+    }
+    let Some((permit, ip_lease)) = pacer.acquire_for_ip(ip) else {
+        return ProbeAcquire::PerIpBudgetExhausted(per_ip_budget_exhausted_note(ip, pacer.cap()));
+    };
+    let Some(slot) = budget.take_slot() else {
+        return ProbeAcquire::TargetBudgetExhausted;
+    };
+    ProbeAcquire::Ready(slot, permit, ip_lease)
+}
+
 pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, sentinel_rules::RulesError> {
     let rules = RulesEngine::load_embedded()?;
     let ip_policy = if config.allow_loopback {
@@ -346,12 +396,10 @@ pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, sentinel_rules
         rules: &rules,
     };
 
-    let scan_start = Instant::now();
     let total_targets = targets.len();
-    let emit_progress = !config.quiet && total_targets > 1;
-    let progress_step = (total_targets / 4).clamp(8, 32);
+    let progress = ProgressReporter::new(config.quiet, total_targets);
 
-    if emit_progress {
+    if progress.emit {
         eprintln!(
             "[sentinel] Scanning {total_targets} network targets (mode={:?}, concurrency={worker_count}, max_rps={})...",
             config.mode,
@@ -364,13 +412,7 @@ pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, sentinel_rules
             let (outcome, target_findings) = scan_single_network_target(raw_target, &worker_cfg);
             target_outcomes.push(outcome);
             findings.extend(target_findings);
-            let done = i + 1;
-            if emit_progress && (done.is_multiple_of(progress_step) || done == total_targets) {
-                eprintln!(
-                    "[sentinel] Progress: {done}/{total_targets} targets complete ({:.1}s)",
-                    scan_start.elapsed().as_secs_f64()
-                );
-            }
+            progress.report(i + 1);
         }
     } else {
         // Bounded std::thread::scope worker pool preserving exact input target ordering
@@ -392,14 +434,7 @@ pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, sentinel_rules
                     drop(guard);
 
                     let done = completed_count.fetch_add(1, Ordering::Relaxed) + 1;
-                    if emit_progress
-                        && (done.is_multiple_of(progress_step) || done == total_targets)
-                    {
-                        eprintln!(
-                            "[sentinel] Progress: {done}/{total_targets} targets complete ({:.1}s)",
-                            scan_start.elapsed().as_secs_f64()
-                        );
-                    }
+                    progress.report(done);
                 });
             }
         });
@@ -587,16 +622,13 @@ fn scan_target_with_pacer(
                 break;
             }
             let ip = cand.as_socket_addr().ip();
-            if pacer.per_ip_exhausted(ip) {
-                skipped_or_error = Some(per_ip_budget_exhausted_note(ip, pacer.cap()));
-                break;
-            }
-            let Some(slot) = budget.take_slot() else {
-                break;
-            };
-            let Some((permit, _ip_lease)) = pacer.acquire_for_ip(ip) else {
-                skipped_or_error = Some(per_ip_budget_exhausted_note(ip, pacer.cap()));
-                break;
+            let (slot, permit, _ip_lease) = match acquire_probe_slot(&mut budget, pacer, ip) {
+                ProbeAcquire::Ready(slot, permit, lease) => (slot, permit, lease),
+                ProbeAcquire::TargetBudgetExhausted => break,
+                ProbeAcquire::PerIpBudgetExhausted(note) => {
+                    skipped_or_error = Some(note);
+                    break;
+                }
             };
             match exchange_ssh_kexinit(cand, permit, slot, &payload, req.timeout) {
                 Ok(raw_resp) => {
@@ -676,16 +708,13 @@ fn scan_target_with_pacer(
                 break;
             }
             let ip = cand.as_socket_addr().ip();
-            if pacer.per_ip_exhausted(ip) {
-                skipped_or_error = Some(per_ip_budget_exhausted_note(ip, pacer.cap()));
-                break;
-            }
-            let Some(slot) = budget.take_slot() else {
-                break;
-            };
-            let Some((permit, _ip_lease)) = pacer.acquire_for_ip(ip) else {
-                skipped_or_error = Some(per_ip_budget_exhausted_note(ip, pacer.cap()));
-                break;
+            let (slot, permit, _ip_lease) = match acquire_probe_slot(&mut budget, pacer, ip) {
+                ProbeAcquire::Ready(slot, permit, lease) => (slot, permit, lease),
+                ProbeAcquire::TargetBudgetExhausted => break,
+                ProbeAcquire::PerIpBudgetExhausted(note) => {
+                    skipped_or_error = Some(note);
+                    break;
+                }
             };
             match exchange_tls_probe_bounded(
                 cand,
@@ -779,24 +808,22 @@ fn scan_target_with_pacer(
 
     if req.mode == ScanMode::Audit {
         let static_rsa_group = &EXTENSIVE_PROBE_CATALOG[0];
-        if let Some(slot) = budget.take_slot() {
-            if let Ok(prepared) =
-                PreparedTlsProbe::new_cipher_group_probe(static_rsa_group, req.sni_host)
+        if let Ok(prepared) =
+            PreparedTlsProbe::new_cipher_group_probe(static_rsa_group, req.sni_host)
+        {
+            if let ProbeAcquire::Ready(slot, permit, ip_lease) =
+                acquire_probe_slot(&mut budget, pacer, reachable_addr.as_socket_addr().ip())
             {
-                let leased = pacer.acquire_for_ip(reachable_addr.as_socket_addr().ip());
-                let exchanged = leased.map(|(permit, ip_lease)| {
-                    let res = exchange_tls_probe_bounded(
-                        reachable_addr,
-                        permit,
-                        slot,
-                        &prepared,
-                        req.timeout,
-                        req.max_handshake_bytes,
-                    );
-                    drop(ip_lease);
-                    res
-                });
-                if let Some(Ok(exch)) = exchanged {
+                let res = exchange_tls_probe_bounded(
+                    reachable_addr,
+                    permit,
+                    slot,
+                    &prepared,
+                    req.timeout,
+                    req.max_handshake_bytes,
+                );
+                drop(ip_lease);
+                if let Ok(exch) = res {
                     if let Ok(summary) = prepared.parse_server_records_with_hrr(
                         &exch.records,
                         exch.hrr_client_hello2_record.as_deref(),
@@ -817,14 +844,11 @@ fn scan_target_with_pacer(
             if connect_timeouts >= MAX_CONNECT_TIMEOUT_ATTEMPTS_PER_TARGET {
                 break;
             }
-            let Some(slot) = budget.take_slot() else {
-                break;
-            };
             let Ok(prepared) = PreparedTlsProbe::new_cipher_group_probe(group, req.sni_host) else {
                 continue;
             };
-            let Some((permit, _ip_lease)) =
-                pacer.acquire_for_ip(reachable_addr.as_socket_addr().ip())
+            let ProbeAcquire::Ready(slot, permit, _ip_lease) =
+                acquire_probe_slot(&mut budget, pacer, reachable_addr.as_socket_addr().ip())
             else {
                 break;
             };
@@ -968,5 +992,33 @@ mod tests {
                 Some("ipv6.google.com".to_string())
             )
         );
+    }
+
+    #[test]
+    fn acquire_probe_slot_never_overcounts_target_budget_when_per_ip_cap_is_hit() {
+        let pacer = SharedPacer::new(100, Instant::now(), Some(1));
+        let ip: IpAddr = "10.0.0.1".parse().unwrap();
+        let mut budget = TargetBudget::new(ScanMode::Audit);
+
+        // First slot succeeds and consumes both 1 per-IP connection and 1 target budget slot.
+        let first = acquire_probe_slot(&mut budget, &pacer, ip);
+        assert!(matches!(first, ProbeAcquire::Ready(_, _, _)));
+        drop(first);
+        assert_eq!(budget.issued(), 1);
+
+        // Second attempt hits the job-wide per-IP cap (1) and MUST NOT increment budget.issued().
+        let second = acquire_probe_slot(&mut budget, &pacer, ip);
+        assert!(matches!(second, ProbeAcquire::PerIpBudgetExhausted(_)));
+        assert_eq!(budget.issued(), 1);
+
+        // An already-exhausted Fast target budget MUST NOT consume a per-IP slot on another IP.
+        let ip2: IpAddr = "10.0.0.2".parse().unwrap();
+        let mut fast_budget = TargetBudget::new(ScanMode::Fast);
+        let fast_first = acquire_probe_slot(&mut fast_budget, &pacer, ip2);
+        assert!(matches!(fast_first, ProbeAcquire::Ready(_, _, _)));
+        drop(fast_first);
+        let fast_second = acquire_probe_slot(&mut fast_budget, &pacer, ip2);
+        assert!(matches!(fast_second, ProbeAcquire::TargetBudgetExhausted));
+        assert_eq!(fast_budget.issued(), 1);
     }
 }

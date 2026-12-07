@@ -102,31 +102,42 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Looks up NIST CSOR post-quantum OIDs ([FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) ML-KEM,
+/// Shared NIST CSOR post-quantum OID lookup (`2.16.840.1.101.3.4.<sub_arc>.<leaf_arc>`).
+/// Returns `(canonical_name, public_key_bits, is_signature_alg)`.
+fn lookup_nist_pqc_arcs(sub_arc: u8, leaf_arc: u8) -> Option<(&'static str, u32, bool)> {
+    match (sub_arc, leaf_arc) {
+        (3, 17) => Some(("ML-DSA-44", 1312 * 8, true)),
+        (3, 18) => Some(("ML-DSA-65", 1952 * 8, true)),
+        (3, 19) => Some(("ML-DSA-87", 2592 * 8, true)),
+        (3, 20) => Some(("SLH-DSA-SHA2-128s", 256, true)),
+        (3, 21) => Some(("SLH-DSA-SHA2-128f", 256, true)),
+        (3, 22) => Some(("SLH-DSA-SHA2-192s", 384, true)),
+        (3, 23) => Some(("SLH-DSA-SHA2-192f", 384, true)),
+        (3, 24) => Some(("SLH-DSA-SHA2-256s", 512, true)),
+        (3, 25) => Some(("SLH-DSA-SHA2-256f", 512, true)),
+        (3, 26) => Some(("SLH-DSA-SHAKE-128s", 256, true)),
+        (3, 27) => Some(("SLH-DSA-SHAKE-128f", 256, true)),
+        (3, 28) => Some(("SLH-DSA-SHAKE-192s", 384, true)),
+        (3, 29) => Some(("SLH-DSA-SHAKE-192f", 384, true)),
+        (3, 30) => Some(("SLH-DSA-SHAKE-256s", 512, true)),
+        (3, 31) => Some(("SLH-DSA-SHAKE-256f", 512, true)),
+        (4, 1) => Some(("ML-KEM-512", 800 * 8, false)),
+        (4, 2) => Some(("ML-KEM-768", 1184 * 8, false)),
+        (4, 3) => Some(("ML-KEM-1024", 1568 * 8, false)),
+        _ => None,
+    }
+}
+
+/// Looks up NIST CSOR post-quantum OIDs ([FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) ML-KEM,
 /// [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) ML-DSA, and
 /// [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final) SLH-DSA) by dotted OID string.
 /// Returns `(canonical_name, public_key_bits, is_signature_alg)`.
 fn lookup_nist_pqc_oid_str(oid: &str) -> Option<(&'static str, u32, bool)> {
-    match oid {
-        "2.16.840.1.101.3.4.3.17" => Some(("ML-DSA-44", 1312 * 8, true)),
-        "2.16.840.1.101.3.4.3.18" => Some(("ML-DSA-65", 1952 * 8, true)),
-        "2.16.840.1.101.3.4.3.19" => Some(("ML-DSA-87", 2592 * 8, true)),
-        "2.16.840.1.101.3.4.3.20" => Some(("SLH-DSA-SHA2-128s", 256, true)),
-        "2.16.840.1.101.3.4.3.21" => Some(("SLH-DSA-SHA2-128f", 256, true)),
-        "2.16.840.1.101.3.4.3.22" => Some(("SLH-DSA-SHA2-192s", 384, true)),
-        "2.16.840.1.101.3.4.3.23" => Some(("SLH-DSA-SHA2-192f", 384, true)),
-        "2.16.840.1.101.3.4.3.24" => Some(("SLH-DSA-SHA2-256s", 512, true)),
-        "2.16.840.1.101.3.4.3.25" => Some(("SLH-DSA-SHA2-256f", 512, true)),
-        "2.16.840.1.101.3.4.3.26" => Some(("SLH-DSA-SHAKE-128s", 256, true)),
-        "2.16.840.1.101.3.4.3.27" => Some(("SLH-DSA-SHAKE-128f", 256, true)),
-        "2.16.840.1.101.3.4.3.28" => Some(("SLH-DSA-SHAKE-192s", 384, true)),
-        "2.16.840.1.101.3.4.3.29" => Some(("SLH-DSA-SHAKE-192f", 384, true)),
-        "2.16.840.1.101.3.4.3.30" => Some(("SLH-DSA-SHAKE-256s", 512, true)),
-        "2.16.840.1.101.3.4.3.31" => Some(("SLH-DSA-SHAKE-256f", 512, true)),
-        "2.16.840.1.101.3.4.4.1" => Some(("ML-KEM-512", 800 * 8, false)),
-        "2.16.840.1.101.3.4.4.2" => Some(("ML-KEM-768", 1184 * 8, false)),
-        "2.16.840.1.101.3.4.4.3" => Some(("ML-KEM-1024", 1568 * 8, false)),
-        _ => None,
-    }
+    let tail = oid.strip_prefix("2.16.840.1.101.3.4.")?;
+    let (sub_str, leaf_str) = tail.split_once('.')?;
+    let sub_arc = sub_str.parse::<u8>().ok()?;
+    let leaf_arc = leaf_str.parse::<u8>().ok()?;
+    lookup_nist_pqc_arcs(sub_arc, leaf_arc)
 }
 
 /// Looks up DER-encoded NIST CSOR post-quantum OIDs (`2.16.840.1.101.3.4.{3,4}.*` ->
@@ -136,27 +147,7 @@ fn lookup_nist_pqc_der_oid(oid_bytes: &[u8]) -> Option<(&'static str, u32)> {
     if oid_bytes.len() != 9 || oid_bytes[..7] != PREFIX {
         return None;
     }
-    match (oid_bytes[7], oid_bytes[8]) {
-        (0x03, 0x11) => Some(("ML-DSA-44", 1312 * 8)),
-        (0x03, 0x12) => Some(("ML-DSA-65", 1952 * 8)),
-        (0x03, 0x13) => Some(("ML-DSA-87", 2592 * 8)),
-        (0x03, 0x14) => Some(("SLH-DSA-SHA2-128s", 256)),
-        (0x03, 0x15) => Some(("SLH-DSA-SHA2-128f", 256)),
-        (0x03, 0x16) => Some(("SLH-DSA-SHA2-192s", 384)),
-        (0x03, 0x17) => Some(("SLH-DSA-SHA2-192f", 384)),
-        (0x03, 0x18) => Some(("SLH-DSA-SHA2-256s", 512)),
-        (0x03, 0x19) => Some(("SLH-DSA-SHA2-256f", 512)),
-        (0x03, 0x1A) => Some(("SLH-DSA-SHAKE-128s", 256)),
-        (0x03, 0x1B) => Some(("SLH-DSA-SHAKE-128f", 256)),
-        (0x03, 0x1C) => Some(("SLH-DSA-SHAKE-192s", 384)),
-        (0x03, 0x1D) => Some(("SLH-DSA-SHAKE-192f", 384)),
-        (0x03, 0x1E) => Some(("SLH-DSA-SHAKE-256s", 512)),
-        (0x03, 0x1F) => Some(("SLH-DSA-SHAKE-256f", 512)),
-        (0x04, 0x01) => Some(("ML-KEM-512", 800 * 8)),
-        (0x04, 0x02) => Some(("ML-KEM-768", 1184 * 8)),
-        (0x04, 0x03) => Some(("ML-KEM-1024", 1568 * 8)),
-        _ => None,
-    }
+    lookup_nist_pqc_arcs(oid_bytes[7], oid_bytes[8]).map(|(name, bits, _)| (name, bits))
 }
 
 /// Parses a single DER-encoded X.509 certificate (standalone or local file).

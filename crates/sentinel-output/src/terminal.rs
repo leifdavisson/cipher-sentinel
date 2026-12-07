@@ -74,7 +74,7 @@ fn render_terminal_report_raw(report: &ScanReport) -> String {
                     sentinel_core::cipher_catalog::PqcKexMode::Hybrid => "YES (Hybrid)",
                     sentinel_core::cipher_catalog::PqcKexMode::PurePqc => "YES (Pure PQC)",
                     sentinel_core::cipher_catalog::PqcKexMode::None => {
-                        if p.is_pqc_hybrid_kex {
+                        if p.is_pqc_ready() {
                             "YES"
                         } else {
                             "NO"

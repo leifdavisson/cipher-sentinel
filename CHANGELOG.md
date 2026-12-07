@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0-beta.3] - 2026-12-06
+
+### Security
+- **Linux Landlock Read-Only Filesystem Rules for `--local` & Mixed Scans:** Extended `sentinel-cli::sandbox` (`apply_local_only_sandbox`, `apply_fs_readonly_sandbox`) to enforce [Landlock](https://landlock.io/) ABI v4 `AccessFs::from_write` restrictions alongside network blocking on `--local`-only scans (and read-only filesystem enforcement on mixed `--target` + `--local` scans), permitting writes only to the `-o` output directory when specified and reporting the exact enforcement scope (`linux-landlock-net-blocked-fs-readonly[-except-output-dir]`).
+
+### Fixed
+- **TOCTOU-Free Per-IP Cap & Target Budget Accounting:** Unified probe-slot acquisition in `sentinel-scanner::engine::acquire_probe_slot` so target budget checks run before `SharedPacer::acquire_for_ip` and `budget.take_slot()` runs after acquiring the per-IP lease, preventing `connections_used` overcounts under `--concurrency > 1`; deduplicated progress reporting into `ProgressReporter` and added `TlsProbeSummary::is_pqc_ready()`.
+- **Complete `--local` Skipped-File Recording:** Added `LocalSkipReason::ExcludedOsPath`, `NonRegularFile`, `UnreadableEntry`, and `WalkLimitReached` so excluded OS paths, broken symlinks, FIFOs/devices, `read_dir` errors, and walk-limit cutoffs are recorded transparently in `local_skipped`.
+- **Factual Compliance Labels & Scoped `README.md` Guarantees:** Replaced `"NON-COMPLIANT"` verdicts in `compliance.json` with technical/policy status labels, marked [NIST SP 800-131A Rev. 3](https://csrc.nist.gov/pubs/sp/800/131/a/r3/ipd) as `(Draft)` in `algorithms.json` and `compliance.json`, and clarified per-target-entry vs. Kani/Landlock guarantee scopes in `README.md`.
+
+## [0.1.0-beta.2] - 2026-12-06
+
 ### Added
 - **`--allow-loopback`** (also `allow_loopback` in the TOML config): scan services on the scanning host itself (`127.0.0.0/8`, `::1`). Implies `--allow-private`. New `IpPolicy::AllowEnterprisePrivateAndLoopback`; link-local and cloud metadata stay blocked.
 - **Single-Connection TLS 1.3 `HelloRetryRequest` Decryption Across All PQC & NIST Groups (`#12`, with [`@marcopoveiro`](https://github.com/marcopoveiro)):** Added pure-Rust [`p384`](https://github.com/RustCrypto/elliptic-curves) (`secp384r1`) and lazy `OnceLock` ephemeral key generation so [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html) hybrids (`SecP256r1MLKEM768` `0x11EB`, `SecP384r1MLKEM1024` `0x11ED`), standalone [NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) [`MLKEM512` / `MLKEM768` / `MLKEM1024`](https://datatracker.ietf.org/doc/draft-ietf-tls-mlkem/) (`0x0200..=0x0202`), and `secp384r1` (`0x0018`) complete `ClientHello2` on the **same TCP socket** (`connections_used == 1`) and decrypt the X.509 certificate chain (`CertCollectionStatus::Complete`), keeping `--fail-on` CI gates green instead of returning `StubPending` (exit code `3`).

@@ -63,7 +63,7 @@ sentinel scan -t example.com:443 -m audit --fail-on high -f json -o gated.json
 
 | Crate | Path | Constraints & Role |
 |-------|------|--------------------|
-| `sentinel-verified` | `crates/sentinel-verified` | `#![no_std]` + `alloc` pure Sans-I/O core verified by [Kani](https://github.com/model-checking/kani) (13 harnesses). Linear permits (`SafeSocketAddr`, `ConnectionPermit`, `ProbeSlot`, `TargetBudget`), `cidr`, `ip_filter`, `rate_limiter`, `tls_wire`, `ssh_wire`. Zero OS/network crates. |
+| `sentinel-verified` | `crates/sentinel-verified` | `#![no_std]` + `alloc` pure Sans-I/O core verified by [Kani](https://github.com/model-checking/kani) (14 harnesses). Linear permits (`SafeSocketAddr`, `ConnectionPermit`, `ProbeSlot`, `TargetBudget`), `cidr`, `ip_filter`, `rate_limiter`, `tls_wire`, `ssh_wire`. Zero OS/network crates. |
 | `sentinel-core` | `crates/sentinel-core` | Pure-Rust [RustCrypto](https://github.com/RustCrypto) TLS 1.3 [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html) (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`), [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) `MLKEM512/768/1024`, [`p256`](https://github.com/RustCrypto/elliptic-curves), [`p384`](https://github.com/RustCrypto/elliptic-curves), & [`x25519-dalek`](https://github.com/dalek-cryptography/curve25519-dalek) single-connection HRR handshake decryptor, [`x509-parser`](https://github.com/rusticata/x509-parser) / [FIPS 204 ML-DSA](https://csrc.nist.gov/pubs/fips/204/final) / [FIPS 205 SLH-DSA](https://csrc.nist.gov/pubs/fips/205/final) / PKCS#1 / PKCS#8 / SEC1 key sizing, weak cipher catalog, and [OpenSSH](https://www.openssh.com/) `KEXINIT` parser. |
 | `sentinel-rules` | `crates/sentinel-rules` | Embedded databases (`data/algorithms.json`, `compliance.json`, `breadcrumbs.json`) separating [NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/ipd) (Level 3) from [NSA CNSA 2.0](https://www.nsa.gov/Cybersecurity/Post-Quantum-Cybersecurity-Resources/) (Level 5), context-specific remediation (`X509Certificate` vs `SshHostOrAuthorizedKey` vs `SshKnownHosts` vs `PrivateKeyFile`), and per-`(target, sha256_fingerprint)` cert deduplication. |
 | `sentinel-scanner` | `crates/sentinel-scanner` | Imperative shell: `net_shell.rs` (sole production module allowed `TcpStream`), `engine.rs` (refused vs timeout `<= 2` vs protocol-rejection state machine + dual-stack fallback), and `local_fs.rs` (`O_NOFOLLOW` / Windows reparse-point guards + `Zeroizing<Vec<u8>>`). |
@@ -92,7 +92,7 @@ sentinel scan -t example.com:443 -m audit --fail-on high -f json -o gated.json
 - **Kani / [CBMC](https://github.com/diffblue/cbmc) Tractability (`crates/sentinel-verified`):**
   - Avoid `Vec` heap allocations inside loops that Kani unwinds, and avoid running `core::str::from_utf8` across symbolic byte slices in Kani harnesses (verify zero-copy ASCII slice validators in `sentinel-verified`, and document exact symbolic array & `#[kani::unwind(N)]` bounds in `PROOF.md`).
 - **Mock Network Tests Without `127.0.0.1`:**
-  - Because `ip_filter` blocks `127.0.0.0/8` unconditionally, integration tests bind ephemeral listeners to the host's primary RFC 1918 interface IP (discovered via `UdpSocket::bind("0.0.0.0:0")` + `connect("10.255.255.255:80")` + `local_addr()`) and pass `IpPolicy::AllowEnterprisePrivate` / `--allow-private`.
+  - Because `ip_filter` blocks `127.0.0.0/8` by default and under `--allow-private` (requiring explicit `--allow-loopback` / `IpPolicy::AllowEnterprisePrivateAndLoopback`), integration tests bind ephemeral listeners to the host's primary RFC 1918 interface IP (discovered via `UdpSocket::bind("0.0.0.0:0")` + `connect("10.255.255.255:80")` + `local_addr()`) and pass `IpPolicy::AllowEnterprisePrivate` / `--allow-private`.
 - **Windows Portability (`windows-latest`):**
   - Keep `.gitattributes` `*.sh text eol=lf` intact; CI checks `scripts/*.sh` for `0x0D` (`CR`) bytes on Windows.
   - Windows Winsock retries local `SYN` packets for ~2 seconds before returning `WSAECONNREFUSED` (`10061`) on a closed local port. Use `>= 2500ms` connect timeouts in refused-port tests so Winsock returns `ConnectionRefused` rather than timing out at `500ms`.
@@ -108,7 +108,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo test --workspace
-cargo deny check licenses bans sources
+cargo deny check licenses bans sources advisories
 cargo vet --locked
 cargo kani -p sentinel-verified
 

@@ -80,6 +80,10 @@ pub enum LocalSkipReason {
     PermissionDenied,
     OversizedFile,
     SymlinkDirectorySkipped,
+    ExcludedOsPath,
+    NonRegularFile,
+    UnreadableEntry,
+    WalkLimitReached,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,16 +153,24 @@ fn walk_dir_bounded(
     dedup: &mut WalkDeduplicator,
     batch: &mut LocalScanBatch,
 ) {
-    if *visited >= MAX_WALK_FILES || is_excluded_os_path(path) {
+    if *visited >= MAX_WALK_FILES {
+        record_skip(batch, path, LocalSkipReason::WalkLimitReached);
+        return;
+    }
+    if is_excluded_os_path(path) {
+        record_skip(batch, path, LocalSkipReason::ExcludedOsPath);
         return;
     }
 
     let sym_meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) => {
-            if e.kind() == ErrorKind::PermissionDenied {
-                record_skip(batch, path, LocalSkipReason::PermissionDenied);
-            }
+            let reason = if e.kind() == ErrorKind::PermissionDenied {
+                LocalSkipReason::PermissionDenied
+            } else {
+                LocalSkipReason::UnreadableEntry
+            };
+            record_skip(batch, path, reason);
             return;
         }
     };
@@ -169,12 +181,15 @@ fn walk_dir_bounded(
     //   regular candidate files (e.g., `/etc/pki/tls/certs/ca-bundle.crt`) deduplicated by canonical path.
     let (effective_path, meta) = if sym_meta.file_type().is_symlink() {
         let Ok(canon) = fs::canonicalize(path) else {
+            record_skip(batch, path, LocalSkipReason::UnreadableEntry);
             return;
         };
         if is_excluded_os_path(&canon) {
+            record_skip(batch, path, LocalSkipReason::ExcludedOsPath);
             return;
         }
         let Ok(target_meta) = fs::symlink_metadata(&canon) else {
+            record_skip(batch, path, LocalSkipReason::UnreadableEntry);
             return;
         };
         if target_meta.is_dir() && depth > 0 {
@@ -211,13 +226,29 @@ fn walk_dir_bounded(
         let entries = match fs::read_dir(&effective_path) {
             Ok(e) => e,
             Err(e) => {
-                if e.kind() == ErrorKind::PermissionDenied {
-                    record_skip(batch, path, LocalSkipReason::PermissionDenied);
-                }
+                let reason = if e.kind() == ErrorKind::PermissionDenied {
+                    LocalSkipReason::PermissionDenied
+                } else {
+                    LocalSkipReason::UnreadableEntry
+                };
+                record_skip(batch, path, reason);
                 return;
             }
         };
-        let mut sorted: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|d| d.path())).collect();
+        let mut sorted: Vec<PathBuf> = Vec::new();
+        for entry in entries {
+            match entry {
+                Ok(d) => sorted.push(d.path()),
+                Err(e) => {
+                    let reason = if e.kind() == ErrorKind::PermissionDenied {
+                        LocalSkipReason::PermissionDenied
+                    } else {
+                        LocalSkipReason::UnreadableEntry
+                    };
+                    record_skip(batch, path, reason);
+                }
+            }
+        }
         sorted.sort();
         for child in sorted {
             if *visited >= MAX_WALK_FILES {
@@ -225,7 +256,11 @@ fn walk_dir_bounded(
             }
             walk_dir_bounded(&child, depth + 1, visited, dedup, batch);
         }
+        return;
     }
+
+    // FIFOs, Unix domain sockets, block/char devices, or other non-regular entries.
+    record_skip(batch, path, LocalSkipReason::NonRegularFile);
 }
 
 /// Pure helper checking whether a Windows path targets a raw Win32 device, named pipe, volume GUID,
@@ -371,7 +406,10 @@ fn inspect_single_file(display_path: &Path, open_path: &Path, batch: &mut LocalS
             record_skip(batch, display_path, LocalSkipReason::OversizedFile);
             return;
         }
-        OpenOutcome::OtherError => return,
+        OpenOutcome::OtherError => {
+            record_skip(batch, display_path, LocalSkipReason::UnreadableEntry);
+            return;
+        }
     };
     let display = display_path.display().to_string();
     let mut matched_pem = false;
@@ -491,5 +529,40 @@ mod tests {
             r"C:\keys\CON.pem",
             Some("CON")
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn records_excluded_os_paths_and_broken_symlinks_with_exact_reasons() {
+        use std::os::unix::fs::symlink;
+
+        let proc_batch = scan_local_path_detailed(Path::new("/proc"));
+        assert!(
+            proc_batch
+                .skipped
+                .iter()
+                .any(|s| s.reason == LocalSkipReason::ExcludedOsPath),
+            "expected /proc to be recorded as ExcludedOsPath, got {:?}",
+            proc_batch.skipped
+        );
+
+        let dir =
+            std::env::temp_dir().join(format!("sentinel_local_skip_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let broken = dir.join("dangling.pem");
+        symlink(dir.join("does_not_exist.pem"), &broken).unwrap();
+
+        let batch = scan_local_path_detailed(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            batch
+                .skipped
+                .iter()
+                .any(|s| s.reason == LocalSkipReason::UnreadableEntry
+                    && s.path.ends_with("dangling.pem")),
+            "expected dangling symlink to be recorded as UnreadableEntry, got {:?}",
+            batch.skipped
+        );
     }
 }

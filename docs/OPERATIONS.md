@@ -18,19 +18,21 @@
 2. **Transport Refusal vs. Timeout vs. Protocol Rejection:**
    - **`ConnectionRefused` / `Unreachable`:** Immediately marks that `(ip, port)` closed without firing remaining `--mode extensive` cipher probes against it, advancing to the next resolved address if budget remains.
    - **`ConnectTimedOut`:** Capped at `MAX_CONNECT_TIMEOUT_ATTEMPTS_PER_TARGET = 2` attempts per target so unresponsive/firewalled targets do not exhaust the full 12-slot extensive budget.
+   - **`NoReplyTimeout` (Silent Server / Tarpit):** If a server accepts the TCP connection on the primary probe but sends zero response bytes before `--timeout-ms`, `sentinel` stops probing that target immediately (1 connection, 1 timeout) instead of burning the remaining `audit`/`extensive` budget.
    - **Protocol / Cipher Rejection (TLS Alert or Post-Connect EOF):** Treated as an active service rejecting a specific protocol/cipher offer; subsequent `audit` and `extensive` probes continue normally.
 3. **TLS 1.3 Handshake Reassembly & Early Transport Exit:**
    - TLS 1.3 encrypted handshake records are reassembled across multiple records up to `MAX_HANDSHAKE_BYTES` (`128 KiB`) and `--timeout-ms` until the complete `Certificate` message arrives. If a chain exceeds the byte or time bound before completion, `cert_status` explicitly reports `Incomplete` rather than silently reporting zero certificates.
    - Once `Certificate` is collected, `sentinel` closes the TCP socket (`Shutdown::Both`) as an **intentional early probe exit** prior to `ClientFinished`, never transmitting an unencrypted TLS 1.2 `close_notify` alert into an active TLS 1.3 cipher state.
-4. **Bounded Multi-Target Concurrency (`--concurrency` / `-j`) & Subnet Caps (`--targets-file` / `--max-hosts`):**
-   - Multiple network targets—including newline/comment-aware `--targets-file <path>` (`-T`) inventories and IPv4/IPv6 CIDR blocks (`10.0.0.0/24`, `[3fff:0abc::]/120:8443`)—are expanded under a [Kani](https://github.com/model-checking/kani)-proved host ceiling (`--max-hosts <1..=4096>`, default `256`, rejecting accidental `/8` or `/64` typos with exit code `2` before allocating).
-   - Targets are scanned across a bounded `std::thread::scope` worker pool (`--concurrency <1..=32>`, default `4`, preserving input target order) coordinated by a shared global `RateLimiter` (`--max-rps`) and a `40ms` per-IP burst spacer so virtual hosts sharing one IP do not trip upstream connection rate limits. When scanning multiple targets (`> 1`), `sentinel` prints periodic progress lines to `stderr` (keeping `stdout` strictly clean for JSON/CBOM/SARIF pipes); pass `--quiet` (`-q`) to silence `stderr` progress or `-j 1` for strictly sequential execution.
+4. **Bounded Multi-Target Concurrency (`--concurrency` / `-j`), Per-IP Pacing & IP Policy:**
+   - Multiple network targets—including newline/comment-aware `--targets-file <path>` (`-T`) inventories and IPv4/IPv6 CIDR blocks (`10.0.0.0/24`, `[3fff:0abc::]/120:8443`)—are expanded under a [Kani](https://github.com/model-checking/kani)-proved host ceiling (`--max-hosts <1..=4096>`, default `256`, rejecting accidental `/8` or `/64` typos with exit code `2` before allocating). Exact duplicate normalized targets (`host`, `HOST:443`, `tls://host:443`) are merged automatically so each endpoint is scanned once.
+   - Targets are scanned across a bounded `std::thread::scope` worker pool (`--concurrency <1..=32>`, default `4`, preserving input target order) coordinated by a shared global `RateLimiter` (`--max-rps`), a per-IP concurrency limit of `1` in-flight connection plus a `40ms` per-IP burst spacer, and an optional job-wide `--max-connections-per-ip <N>` cap. When scanning multiple targets (`> 1`), `sentinel` prints periodic progress lines to `stderr` (keeping `stdout` strictly clean for JSON/CBOM/SARIF pipes); pass `--quiet` (`-q`) to silence `stderr` progress or `-j 1` for strictly sequential execution.
+   - **IP Policy (`--allow-private` / `--allow-loopback`):** Public routable IPs are scanned by default; `--allow-private` permits RFC 1918 / RFC 6598 CGNAT / IPv6 ULA / lab ranges; `--allow-loopback` (implies `--allow-private`) permits `127.0.0.0/8` and `::1`. Cloud metadata endpoints (`169.254.0.0/16`, `168.63.129.16`, `100.100.100.200`, `fd00:ec2::254`, and IPv4-mapped IPv6 equivalents) are blocked under every policy.
 
 ---
 
 ## CLI Exit Codes & Opt-In CI Gating (`--fail-on`)
 
-By default (when `--fail-on` is omitted), `sentinel scan` operates in **report-only mode** and exits `0` whenever output is successfully written. Pass `--fail-on <info|low|medium|high|critical>` to enforce CI/CD policy gates:
+By default (when `--fail-on` is omitted), `sentinel scan` operates in **report-only mode** and exits `0` when output is written and at least one requested target or local asset was scanned (exiting `3` if zero requested network targets could be scanned and zero local assets were found). Pass `--fail-on <info|low|medium|high|critical>` to enforce strict CI/CD policy gates:
 
 | Exit Code | Meaning | Output Written? |
 |:---------:|---------|:---------------:|
