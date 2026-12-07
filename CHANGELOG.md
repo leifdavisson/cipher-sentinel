@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+- **Linux Landlock Read-Only Filesystem Rules for `--local` & Mixed Scans:** Extended `sentinel-cli::sandbox` (`apply_local_only_sandbox`, `apply_fs_readonly_sandbox`) to enforce [Landlock](https://landlock.io/) ABI v4 `AccessFs::from_write` restrictions alongside network blocking on `--local`-only scans (and read-only filesystem enforcement on mixed `--target` + `--local` scans), permitting writes only to the `-o` output directory when specified and reporting the exact enforcement scope (`linux-landlock-net-blocked-fs-readonly[-except-output-dir]`).
+
+### Fixed
+- **TOCTOU-Free Per-IP Cap & Target Budget Accounting:** Unified probe-slot acquisition in `sentinel-scanner::engine::acquire_probe_slot` so target budget checks run before `SharedPacer::acquire_for_ip` and `budget.take_slot()` runs after acquiring the per-IP lease, preventing `connections_used` overcounts under `--concurrency > 1`; deduplicated progress reporting into `ProgressReporter` and added `TlsProbeSummary::is_pqc_ready()`.
+- **Complete `--local` Skipped-File Recording:** Added `LocalSkipReason::ExcludedOsPath`, `NonRegularFile`, `UnreadableEntry`, and `WalkLimitReached` so excluded OS paths, broken symlinks, FIFOs/devices, `read_dir` errors, and walk-limit cutoffs are recorded transparently in `local_skipped`.
+- **Factual Compliance Labels & Scoped `README.md` Guarantees:** Replaced `"NON-COMPLIANT"` verdicts in `compliance.json` with technical/policy status labels, marked [NIST SP 800-131A Rev. 3](https://csrc.nist.gov/pubs/sp/800/131/a/r3/ipd) as `(Draft)` in `algorithms.json` and `compliance.json`, and clarified per-target-entry vs. Kani/Landlock guarantee scopes in `README.md`.
+
 ## [0.1.0-beta.2] - 2026-12-06
 
 ### Added

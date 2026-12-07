@@ -62,10 +62,14 @@ pub fn evaluate_exit_code(report: &ScanReport, fail_on: Option<Severity>) -> Exi
 pub fn execute(args: ScanArgs) -> Result<ExitCode, CliError> {
     let plan = resolve_scan_plan(args)?;
 
-    if plan.job.targets.is_empty() && !plan.job.local_paths.is_empty() {
-        let sandbox_status = sandbox::apply_local_only_network_sandbox();
+    if !plan.job.local_paths.is_empty() {
+        let sandbox_status = if plan.job.targets.is_empty() {
+            sandbox::apply_local_only_sandbox(plan.output.as_deref())
+        } else {
+            sandbox::apply_fs_readonly_sandbox(plan.output.as_deref())
+        };
         if !plan.job.quiet {
-            eprintln!("[sentinel] Local-only scan network sandbox: {sandbox_status}");
+            eprintln!("[sentinel] Local scan sandbox: {sandbox_status}");
         }
     }
 

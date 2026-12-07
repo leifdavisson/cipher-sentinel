@@ -46,7 +46,7 @@ pub fn render_html_report(report: &ScanReport) -> String {
         .target_outcomes
         .iter()
         .filter(|t| {
-            t.tls_probes.iter().any(|p| p.is_pqc_hybrid_kex)
+            t.tls_probes.iter().any(|p| p.is_pqc_ready())
                 || t.ssh_probe
                     .as_ref()
                     .is_some_and(|s| s.supports_mlkem768x25519 || s.supports_sntrup761x25519)
@@ -220,7 +220,7 @@ pub fn render_html_report(report: &ScanReport) -> String {
                 .tls_probes
                 .iter()
                 .any(|p| p.pqc_kex_mode == sentinel_core::cipher_catalog::PqcKexMode::PurePqc);
-            let is_pqc = t.tls_probes.iter().any(|p| p.is_pqc_hybrid_kex) || has_hybrid;
+            let is_pqc = t.tls_probes.iter().any(|p| p.is_pqc_ready());
             let pqc_badge = if has_hybrid {
                 "<span class=\"badge sev-ok\">YES (Hybrid)</span>"
             } else if has_pure_pqc {

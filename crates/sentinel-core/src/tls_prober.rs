@@ -51,14 +51,24 @@ pub struct TlsProbeSummary {
     pub dhe_prime_bits: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_sni: Option<String>,
-    /// True whenever the negotiated key-exchange group resists a quantum attacker (either an
-    /// RFC 10024 PQ/T hybrid combiner or standalone FIPS 203 ML-KEM; see [`Self::pqc_kex_mode`]).
+    /// Backwards-compatible JSON flag: `true` whenever the negotiated key-exchange group is
+    /// quantum-resistant (either an RFC 10024 PQ/T hybrid combiner *or* standalone FIPS 203
+    /// ML-KEM). Kept as `is_pqc_hybrid_kex` for wire compatibility with `v0.1.0` JSON consumers;
+    /// prefer [`Self::pqc_kex_mode`] (or [`Self::is_pqc_ready`]) in new Rust code.
     pub is_pqc_hybrid_kex: bool,
     #[serde(default)]
     pub pqc_kex_mode: PqcKexMode,
     pub cert_status: CertCollectionStatus,
     pub certificates: Vec<PublicKeyInventory>,
     pub tls13_cert_stub_note: Option<String>,
+}
+
+impl TlsProbeSummary {
+    /// Returns `true` when the probe negotiated any post-quantum key exchange (hybrid PQ/T or
+    /// standalone ML-KEM).
+    pub fn is_pqc_ready(&self) -> bool {
+        self.pqc_kex_mode != PqcKexMode::None || self.is_pqc_hybrid_kex
+    }
 }
 
 /// Prepared outbound `ClientHello` plus retained ephemeral secrets for processing the server's reply.

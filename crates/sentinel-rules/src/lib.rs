@@ -337,7 +337,7 @@ impl RulesEngine {
         //    - Standalone `MLKEM512` (`0x0200`, Category 1 < Category 3) emits `TLS-PQC-LEVEL1-MLKEM512` (`LOW`).
         //    - Classical-only KEX (`X25519`, `secp256r1`, etc.) emits `MISSING-PQC-HYBRID-KEX-TLS` (`MEDIUM`).
         let has_level3_or_higher_pqc = probes.iter().any(|p| {
-            p.is_pqc_hybrid_kex
+            p.is_pqc_ready()
                 && p.negotiated_group_code
                     .map(|g| describe_named_group(g).nist_quantum_level >= 3)
                     .unwrap_or_else(|| p.negotiated_group.as_deref() != Some("MLKEM512"))
@@ -359,7 +359,7 @@ impl RulesEngine {
                     classical: 128,
                     extra_note: lvl1_probe.tls13_cert_stub_note.as_deref(),
                 }));
-            } else if probes.iter().all(|p| !p.is_pqc_hybrid_kex) {
+            } else if probes.iter().all(|p| !p.is_pqc_ready()) {
                 if let Some(best_probe) = probes
                     .iter()
                     .find(|p| p.probe_label.starts_with("Primary"))
