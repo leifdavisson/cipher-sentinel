@@ -2,6 +2,9 @@
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0.html)
 [![Verified with Kani](https://img.shields.io/badge/Formal_Verification-Kani-success)](https://model-checking.github.io/kani/)
+[![Project Page](https://img.shields.io/badge/Technolust_Docs-GitHub_Pages-10b981)](https://leifdavisson.github.io/cipher-sentinel/)
+[![LLMs.txt](https://img.shields.io/badge/AI_Context-llms.txt-a855f7)](https://leifdavisson.github.io/cipher-sentinel/llms.txt)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Fuel_the_Lab-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/leifdavisson)
 
 **Provable-Safe, Standalone CLI Cryptographic & Post-Quantum Cipher Inventory Scanner**  
 *Repository: <https://github.com/leifdavisson/cipher-sentinel> | License: [GNU AGPLv3 (`AGPL-3.0-only`)](https://www.gnu.org/licenses/agpl-3.0.html)*
@@ -91,6 +94,12 @@ Open roadmap items:
 - **TLS 1.3 Optional Extensions (`crates/sentinel-core/src/tls13_decrypt.rs`):** [RFC 8879](https://www.rfc-editor.org/rfc/rfc8879.html) `compress_certificate` decoding and `TLS_AES_128_CCM_SHA256` (`0x1304`) AEAD support.
 - **STARTTLS Protocol Adapters:** Non-intrusive pre-TLS negotiation for SMTP (`587`), PostgreSQL (`5432`), and LDAP (`389`).
 - **Expanded Verification:** Optional unbounded deductive specifications with [Verus](https://github.com/verus-lang/verus).
+
+---
+
+## Sponsorship & Lab Fuel
+
+If `cipher-sentinel` helps your team audit post-quantum readiness, detect weak TLS/SSH cryptography, or generate [OWASP CycloneDX 1.6 CBOM](https://cyclonedx.org/capabilities/cbom/) compliance artifacts, you can support formal verification compute and protocol testbeds on **[Ko-fi (`https://ko-fi.com/leifdavisson`)](https://ko-fi.com/leifdavisson)** — see [`FUNDING.md`](FUNDING.md) for sponsorship details and guardrails.
 
 ---
 

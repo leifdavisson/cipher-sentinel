@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<!--
+Copyright (C) 2026 Cipher Sentinel Contributors
+SPDX-License-Identifier: AGPL-3.0-only
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cipher Sentinel — Rust Post-Quantum TLS/SSH &amp; CycloneDX CBOM Scanner</title>
+  <meta name="description" content="Provable-safe, Kani-verified Rust CLI scanner for post-quantum TLS 1.3 (FIPS 203 ML-KEM / X25519MLKEM768), SSH mlkem768x25519, weak RSA/TLS 1.2 audits, OWASP CycloneDX 1.6 CBOM, and SARIF 2.1.0." />
+  <meta name="keywords" content="Cipher Sentinel, post-quantum cryptography scanner, ML-KEM scanner, FIPS 203 TLS 1.3, X25519MLKEM768, CycloneDX CBOM generator, cryptographic bill of materials, Kani formal verification Rust, SSH post-quantum audit" />
+  <meta name="author" content="Leif Davisson" />
+  <meta name="robots" content="index, follow" />
+  <meta name="theme-color" content="#050911" />
+
+  <link rel="canonical" href="https://leifdavisson.github.io/cipher-sentinel/" />
+  <link rel="alternate" type="text/markdown" href="https://leifdavisson.github.io/cipher-sentinel/llms.txt" title="Cipher Sentinel LLM Context (llms.txt)" />
+  <link rel="alternate" type="text/markdown" href="https://leifdavisson.github.io/cipher-sentinel/llms-full.txt" title="Cipher Sentinel Full Reference (llms-full.txt)" />
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Follow Your Technolust // Open-Source Lab" />
+  <meta property="og:title" content="Cipher Sentinel — Kani-Verified Rust Post-Quantum &amp; CycloneDX CBOM Scanner" />
+  <meta property="og:description" content="Audit TLS 1.3 X25519MLKEM768 (FIPS 203), SSH mlkem768x25519, static-RSA debt, and local keys in a standalone zero-OpenSSL Rust binary. Exports CycloneDX 1.6 CBOM &amp; SARIF." />
+  <meta property="og:url" content="https://leifdavisson.github.io/cipher-sentinel/" />
+  <meta property="og:image" content="https://leifdavisson.github.io/cipher-sentinel/og-card.png" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="640" />
+
+  <!-- Twitter / X -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Cipher Sentinel — Rust Post-Quantum TLS/SSH &amp; CBOM Scanner" />
+  <meta name="twitter:description" content="Formally verified (#![no_std] + 14 Kani proof harnesses) post-quantum cryptographic inventory &amp; CycloneDX 1.6 CBOM CLI in pure Rust." />
+  <meta name="twitter:image" content="https://leifdavisson.github.io/cipher-sentinel/og-card.png" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareSourceCode",
+        "name": "Cipher Sentinel",
+        "alternateName": "sentinel",
+        "version": "0.1.0-beta.3",
+        "description": "Provable-safe, Kani-verified standalone Rust CLI cryptographic and post-quantum (NIST FIPS 203 ML-KEM, FIPS 204 ML-DSA, FIPS 205 SLH-DSA) TLS/SSH inventory scanner exporting OWASP CycloneDX 1.6 CBOM, OASIS SARIF 2.1.0, JSON, and offline HTML.",
+        "url": "https://leifdavisson.github.io/cipher-sentinel/",
+        "codeRepository": "https://github.com/leifdavisson/cipher-sentinel",
+        "programmingLanguage": "Rust",
+        "operatingSystem": "Linux, macOS, Windows",
+        "license": "https://www.gnu.org/licenses/agpl-3.0.html",
+        "author": {
+          "@type": "Person",
+          "name": "Leif Davisson",
+          "url": "https://github.com/leifdavisson"
+        },
+        "funding": {
+          "@type": "Grant",
+          "name": "Follow Your Technolust Lab Sponsorship",
+          "url": "https://ko-fi.com/leifdavisson"
+        }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "How do I generate an OWASP CycloneDX 1.6 Cryptographic Bill of Materials (CBOM) for TLS and SSH endpoints?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Run `sentinel scan --target example.com:443 --mode audit --format cbom -o cbom.json` to emit a schema-validated CycloneDX 1.6 CBOM capturing negotiated cipher suites, X.509 chain keys, SSH KEX algorithms, and NIST FIPS 203/204/205 post-quantum readiness."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does Cipher Sentinel depend on OpenSSL or open listening ports?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. Cipher Sentinel is a pure-Rust single binary using RustCrypto with zero C/OpenSSL dependencies, zero daemons, clippy-enforced disallowed TcpListener/Command types, and 14 Kani CBMC formal proof harnesses."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #050911;
+      --bg-panel: #0a1220;
+      --grid: rgba(34, 211, 238, 0.055);
+      --border: rgba(34, 211, 238, 0.28);
+      --border-strong: #22d3ee;
+      --cyan: #22d3ee;
+      --mint: #34d399;
+      --amber: #fbbf24;
+      --coral: #ff5e5b;
+      --text: #e6f4ff;
+      --muted: #93adc6;
+      --mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(circle at 14% 12%, rgba(34, 211, 238, 0.12), transparent 40%),
+        radial-gradient(circle at 86% 20%, rgba(52, 211, 153, 0.10), transparent 38%),
+        linear-gradient(var(--grid) 1px, transparent 1px),
+        linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 28px 28px, 28px 28px;
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.62;
+    }
+    body.crt-on::after {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 999;
+      background: repeating-linear-gradient(0deg, rgba(0,0,0,0.16) 0px, rgba(0,0,0,0.16) 1px, transparent 1px, transparent 3px);
+    }
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { color: var(--mint); text-decoration: underline; }
+
+    .zine-ribbon {
+      background: #03060c;
+      border-bottom: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      padding: 8px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      color: var(--muted);
+    }
+    .zine-ribbon strong { color: var(--cyan); letter-spacing: 0.06em; }
+    .ribbon-links { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+    .crt-btn {
+      background: transparent;
+      color: var(--amber);
+      border: 1px solid rgba(251, 191, 36, 0.45);
+      border-radius: 4px;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      padding: 2px 8px;
+      cursor: pointer;
+    }
+
+    .container { max-width: 1120px; margin: 0 auto; padding: 24px 20px 80px; }
+    header.nav-bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      padding: 14px 18px;
+      background: rgba(10, 18, 32, 0.9);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--cyan);
+      margin-bottom: 32px;
+    }
+    .brand { font-family: var(--mono); font-weight: 800; font-size: 1.05rem; }
+    .brand span { color: var(--cyan); }
+    nav.nav-links { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; font-family: var(--mono); font-size: 0.85rem; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-weight: 700;
+      font-size: 0.86rem;
+      padding: 10px 16px;
+      border-radius: 4px;
+      border: 1px solid var(--border-strong);
+      text-decoration: none !important;
+    }
+    .btn-primary { background: var(--cyan); color: #021019 !important; border-color: var(--cyan); box-shadow: 0 0 18px rgba(34, 211, 238, 0.28); }
+    .btn-kofi { background: var(--coral); color: #fff !important; border-color: #ff807e; box-shadow: 0 0 16px rgba(255, 94, 91, 0.3); }
+    .btn-ghost { background: var(--bg-panel); color: var(--text) !important; border-color: var(--border); }
+
+    .hero { display: grid; grid-template-columns: 1.15fr 1fr; gap: 28px; align-items: start; margin-bottom: 48px; }
+    @media (max-width: 900px) { .hero { grid-template-columns: 1fr; } }
+
+    .issue-tag {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--mint);
+      background: rgba(52, 211, 153, 0.1);
+      border: 1px solid rgba(52, 211, 153, 0.38);
+      padding: 3px 10px;
+      margin-bottom: 14px;
+    }
+    h1 { font-size: clamp(1.95rem, 3.6vw, 2.8rem); line-height: 1.15; margin: 0 0 16px; }
+    h1 .glow { color: var(--cyan); text-shadow: 0 0 18px rgba(34, 211, 238, 0.32); }
+    .lead { color: var(--muted); font-size: 1.05rem; margin: 0 0 22px; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 22px; }
+
+    .telemetry-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    @media (max-width: 620px) { .telemetry-strip { grid-template-columns: repeat(2, 1fr); } }
+    .stat-box { background: var(--bg-panel); border: 1px solid var(--border); padding: 10px 12px; font-family: var(--mono); }
+    .stat-box .num { font-size: 1.22rem; font-weight: 800; color: var(--cyan); display: block; }
+    .stat-box .lbl { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; }
+
+    .terminal-card { background: #040810; border: 1px solid var(--border-strong); box-shadow: 0 0 28px rgba(34, 211, 238, 0.14); font-family: var(--mono); }
+    .term-header { background: #0a1424; border-bottom: 1px solid var(--border); padding: 8px 12px; display: flex; justify-content: space-between; font-size: 0.76rem; color: var(--muted); }
+    .term-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px 0; background: #060c16; }
+    .term-tab { background: #0b1628; color: var(--muted); border: 1px solid var(--border); border-bottom: none; font-family: var(--mono); font-size: 0.74rem; padding: 5px 10px; cursor: pointer; }
+    .term-tab.active { background: #040810; color: var(--cyan); border-color: var(--cyan); font-weight: 700; }
+    .term-body { padding: 14px; font-size: 0.78rem; line-height: 1.55; overflow-x: auto; margin: 0; color: #d5f3ff; min-height: 255px; white-space: pre-wrap; }
+
+    section { margin-bottom: 52px; }
+    h2 { font-family: var(--mono); font-size: 1.35rem; border-left: 4px solid var(--cyan); padding-left: 12px; margin: 0 0 18px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; }
+    .card { background: var(--bg-panel); border: 1px solid var(--border); padding: 18px; }
+    .card h3 { font-family: var(--mono); font-size: 1rem; margin: 0 0 8px; color: var(--cyan); }
+    .card p { margin: 0; color: var(--muted); font-size: 0.94rem; }
+
+    pre.code-block { background: #04070e; border: 1px solid var(--border); padding: 16px; overflow-x: auto; font-family: var(--mono); font-size: 0.83rem; color: #d5f3ff; }
+
+    .sponsor-panel {
+      background: linear-gradient(135deg, rgba(10, 18, 32, 0.96), rgba(34, 15, 22, 0.92));
+      border: 1px solid #ff807e;
+      border-left: 5px solid var(--coral);
+      padding: 24px;
+    }
+    .sponsor-panel h2 { border-left: none; padding-left: 0; color: #fff; margin-bottom: 10px; }
+
+    details.faq-item { background: var(--bg-panel); border: 1px solid var(--border); margin-bottom: 10px; padding: 12px 16px; }
+    details.faq-item summary { font-family: var(--mono); font-weight: 700; cursor: pointer; }
+    details.faq-item p { color: var(--muted); margin: 10px 0 0; font-size: 0.94rem; }
+
+    footer { border-top: 1px solid var(--border); padding-top: 24px; font-family: var(--mono); font-size: 0.8rem; color: var(--muted); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px; }
+  </style>
+</head>
+<body class="crt-on">
+  <div class="zine-ribbon">
+    <div><strong>⚡ FOLLOW YOUR TECHNOLUST</strong> // ISSUE #0x02 · FORMALLY VERIFIED POST-QUANTUM CRYPTO LAB</div>
+    <div class="ribbon-links">
+      <a href="https://leifdavisson.github.io/">Lab Hub</a>
+      <a href="https://leifdavisson.github.io/agentpot/">AgentPot</a>
+      <a href="https://leifdavisson.github.io/net-docu-crawler/">Net-Docu-Crawler</a>
+      <a href="https://leifdavisson.github.io/openwrt-apX702/">openwrt-apX702</a>
+      <a href="llms.txt">llms.txt</a>
+      <button type="button" class="crt-btn" id="crtToggle" aria-pressed="true">[CRT FX: ON]</button>
+    </div>
+  </div>
+
+  <div class="container">
+    <header class="nav-bar">
+      <div class="brand"><span>[</span>CIPHER SENTINEL<span>]</span> // KANI-VERIFIED PQC &amp; CBOM CLI</div>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Verification</a>
+        <a href="#quickstart">CLI Modes</a>
+        <a href="#sponsor">Sponsor</a>
+        <a href="#faq">FAQ</a>
+        <a href="https://github.com/leifdavisson/cipher-sentinel">GitHub</a>
+        <a class="btn btn-kofi" href="https://ko-fi.com/leifdavisson" target="_blank" rel="noopener">♥ Fuel the Lab</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div>
+          <span class="issue-tag">CALLSIGN: PQC-WATCH · 14 KANI PROOFS · RUST 1.89+ · AGPL-3.0-ONLY</span>
+          <h1>Audit <span class="glow">Post-Quantum TLS 1.3 &amp; SSH</span> With Provable Connection Budgets.</h1>
+          <p class="lead">
+            <strong>Cipher Sentinel (<code>sentinel</code>)</strong> is a standalone, zero-OpenSSL Rust binary built for network, security, and compliance teams.
+            Verify <a href="https://csrc.nist.gov/pubs/fips/203/final">NIST FIPS 203 ML-KEM</a> (<code>X25519MLKEM768</code> &amp; SSH <code>mlkem768x25519-sha256</code>),
+            catch weak RSA/FFDHE &amp; static-RSA debt across switches, firewalls, and servers, and export schema-validated
+            <a href="https://cyclonedx.org/capabilities/cbom/">OWASP CycloneDX 1.6 CBOM</a> and <a href="https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html">SARIF 2.1.0</a>.
+          </p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="https://github.com/leifdavisson/cipher-sentinel/releases">⬇ Download Binary / Source</a>
+            <a class="btn btn-kofi" href="https://ko-fi.com/leifdavisson" target="_blank" rel="noopener">♥ Sponsor on Ko-fi</a>
+            <a class="btn btn-ghost" href="llms.txt">🤖 Read /llms.txt</a>
+          </div>
+          <div class="telemetry-strip">
+            <div class="stat-box"><span class="num">14 Proofs</span><span class="lbl">Kani CBMC Core</span></div>
+            <div class="stat-box"><span class="num">&lt;=1 TCP</span><span class="lbl">Fast Scan Mode</span></div>
+            <div class="stat-box"><span class="num">0 C/OpenSSL</span><span class="lbl">Pure RustCrypto</span></div>
+            <div class="stat-box"><span class="num">CBOM 1.6</span><span class="lbl">CycloneDX + SARIF</span></div>
+          </div>
+        </div>
+
+        <div class="terminal-card" aria-label="Interactive Scan Mode Output">
+          <div class="term-header">
+            <span>operator@sec-audit:~ $ sentinel scan</span>
+            <span>Landlock + Zeroize</span>
+          </div>
+          <div class="term-tabs">
+            <button class="term-tab active" type="button" data-mode="fast">--mode fast (&lt;=1 TCP)</button>
+            <button class="term-tab" type="button" data-mode="cbom">--format cbom</button>
+            <button class="term-tab" type="button" data-mode="local">--local (Landlock)</button>
+          </div>
+          <pre class="term-body" id="termOutput">$ sentinel scan --target pq.cloudflareresearch.com:443 --mode fast
+[OK] Target: pq.cloudflareresearch.com:443 (1/1 TCP connection budget)
+ ├─ Protocol    : TLS 1.3 (RFC 8446)
+ ├─ Key Exchange: X25519MLKEM768 (0x11EC · Hybrid Post-Quantum FIPS 203)
+ ├─ Cipher Suite: TLS_AES_256_GCM_SHA384
+ ├─ Leaf Cert   : ECDSA P-256 · Valid (78d remaining · SAN verified)
+ └─ PQC Verdict : QUANTUM-SAFE KEY EXCHANGE (CNSA 2.0 / FIPS 203 Ready)</pre>
+        </div>
+      </section>
+
+      <section id="features">
+        <h2>01 // WHY ENGINEERS TRUST CIPHER SENTINEL IN CHANGE WINDOWS</h2>
+        <div class="grid-3">
+          <article class="card">
+            <h3>Kani-Verified Capability Core</h3>
+            <p><code>crates/sentinel-verified</code> is <code>#![no_std]</code> and verified across 14 <a href="https://model-checking.github.io/kani/">Kani</a> proof harnesses covering protocol framers, CIDR bounds, SSRF guards, and linear connection permits.</p>
+          </article>
+          <article class="card">
+            <h3>Bounded Blast-Radius Modes</h3>
+            <p><code>--mode fast</code> uses <code>&lt;= 1</code> TCP connection per target; <code>--mode audit</code> uses <code>&lt;= 3</code> (adds TLS 1.2 static-RSA + SSH <code>KEXINIT</code>); <code>--mode extensive</code> sweeps legacy SSLv3–TLS 1.2 within <code>&lt;= 12</code> connections.</p>
+          </article>
+          <article class="card">
+            <h3>FIPS 203 / 204 / 205 Post-Quantum</h3>
+            <p>Completes live TLS 1.3 <code>X25519MLKEM768</code>, <code>SecP256r1MLKEM768</code>, <code>SecP384r1MLKEM1024</code>, and pure <code>ML-KEM</code> handshakes (including HRR retries), decrypts TLS 1.3 cert chains in pure Rust, and detects ML-DSA / SLH-DSA OIDs.</p>
+          </article>
+          <article class="card">
+            <h3>Landlock Sandboxed Local Key Audits</h3>
+            <p><code>sentinel scan --local /etc/ssh</code> engages Linux <a href="https://landlock.io/">Landlock LSM</a> ABI v4+ to block all network sockets at the kernel level while inspecting PEM/DER/OpenSSH keys in <code>zeroize</code> memory.</p>
+          </article>
+          <article class="card">
+            <h3>Vendor-Specific Remediation</h3>
+            <p>Separates leaf vs. CA certificate faults and generates actionable remediation steps for Nginx, OpenSSH, Juniper Junos, Arista EOS, and MikroTik RouterOS.</p>
+          </article>
+          <article class="card">
+            <h3>5 Audit Deliverable Formats</h3>
+            <p>Emit human-readable <code>terminal</code> summaries, structured <code>json</code>, schema-validated <code>cbom</code> (CycloneDX 1.6), CI-gate <code>sarif</code> (2.1.0), or single-file CSP-locked offline <code>html</code> reports.</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="quickstart">
+        <h2>02 // QUICKSTART &amp; CI/CD COMPLIANCE GATES</h2>
+        <pre class="code-block"># 1. Fast PQC readiness check (&lt;= 1 TCP connection)
+sentinel scan --target pq.cloudflareresearch.com:443 --mode fast
+
+# 2. Generate an OWASP CycloneDX 1.6 Cryptographic Bill of Materials (CBOM)
+sentinel scan --target 192.0.2.10:443 --target ssh://192.0.2.10:22 --allow-private --mode audit --format cbom -o cbom.json
+
+# 3. CI/CD policy gate: write SARIF 2.1.0 artifact and fail pipeline on &gt;= HIGH cryptographic debt
+sentinel scan --target api.example.org:443 --mode audit --fail-on high --format sarif -o findings.sarif</pre>
+      </section>
+
+      <section id="sponsor" class="sponsor-panel">
+        <h2>03 // FOLLOW YOUR TECHNOLUST — SPONSOR FORMAL PQC TOOLING</h2>
+        <p>
+          Cipher Sentinel is published under <a href="https://www.gnu.org/licenses/agpl-3.0.html">GNU AGPLv3 (<code>AGPL-3.0-only</code>)</a>.
+          Your support on <strong><a href="https://ko-fi.com/leifdavisson" target="_blank" rel="noopener">Ko-fi (ko-fi.com/leifdavisson)</a></strong> funds Kani/fuzzing compute, multi-vendor BMC/firewall TLS interoperability labs, and upcoming STARTTLS (SMTP/PostgreSQL/LDAP) protocol adapters.
+        </p>
+        <div class="cta-row" style="margin-bottom: 0; margin-top: 16px;">
+          <a class="btn btn-kofi" href="https://ko-fi.com/leifdavisson" target="_blank" rel="noopener">♥ Sponsor Cipher Sentinel on Ko-fi</a>
+          <a class="btn btn-ghost" href="https://github.com/leifdavisson/cipher-sentinel/blob/main/FUNDING.md">Read FUNDING.md</a>
+        </div>
+      </section>
+
+      <section id="faq">
+        <h2>04 // FREQUENTLY ASKED QUESTIONS</h2>
+        <details class="faq-item" open>
+          <summary>How does Cipher Sentinel compare to testssl.sh, SSLyze, and ssh-audit?</summary>
+          <p>Cipher Sentinel complements interactive deep-dive tools by combining bounded-connection TLS 1.3 ML-KEM decryption, SSH KEX auditing, and local filesystem key inventory in one formally verified static binary with native CycloneDX 1.6 CBOM and SARIF 2.1.0 export.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Where is the machine-readable context for AI coding assistants?</summary>
+          <p>Fetch <a href="llms.txt"><code>/cipher-sentinel/llms.txt</code></a> for a concise CLI &amp; crate summary, or <a href="llms-full.txt"><code>/cipher-sentinel/llms-full.txt</code></a> for architecture invariants and report formats.</p>
+        </details>
+      </section>
+    </main>
+
+    <footer>
+      <div>Cipher Sentinel · Licensed under <a href="https://www.gnu.org/licenses/agpl-3.0.html">GNU AGPLv3 (AGPL-3.0-only)</a> · <a href="https://github.com/leifdavisson">Leif Davisson</a></div>
+      <div>
+        <a href="https://leifdavisson.github.io/">Lab Portal</a> ·
+        <a href="llms.txt">llms.txt</a> ·
+        <a href="sitemap.xml">Sitemap</a> ·
+        <a href="https://ko-fi.com/leifdavisson">Ko-fi</a>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      var views = {
+        fast: "$ sentinel scan --target pq.cloudflareresearch.com:443 --mode fast\n[OK] Target: pq.cloudflareresearch.com:443 (1/1 TCP connection budget)\n ├─ Protocol    : TLS 1.3 (RFC 8446)\n ├─ Key Exchange: X25519MLKEM768 (0x11EC · Hybrid Post-Quantum FIPS 203)\n ├─ Cipher Suite: TLS_AES_256_GCM_SHA384\n ├─ Leaf Cert   : ECDSA P-256 · Valid (78d remaining · SAN verified)\n └─ PQC Verdict : QUANTUM-SAFE KEY EXCHANGE (CNSA 2.0 / FIPS 203 Ready)",
+        cbom: "{\n  \"bomFormat\": \"CycloneDX\",\n  \"specVersion\": \"1.6\",\n  \"components\": [\n    {\n      \"type\": \"cryptographic-asset\",\n      \"name\": \"X25519MLKEM768\",\n      \"cryptoProperties\": {\n        \"assetType\": \"algorithm\",\n        \"algorithmProperties\": { \"primitive\": \"kem\", \"nistQuantumSecurityLevel\": 3 }\n      }\n    }\n  ]\n}",
+        local: "$ sentinel scan --local /etc/ssh --local /etc/ssl/certs --format terminal\n[SAND] Linux Landlock LSM ABI v4+ engaged: TCP/UDP network sockets BLOCKED\n[SCAN] Inspecting local keys in zeroize-backed buffers...\n ├─ /etc/ssh/ssh_host_ed25519_key.pub : Ed25519 (256-bit) [PASS]\n └─ /etc/ssh/ssh_host_rsa_key.pub     : RSA-1024 [HIGH: KEY-WEAK-RSA < 2048-bit]"
+      };
+      var out = document.getElementById("termOutput");
+      document.querySelectorAll(".term-tab").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          document.querySelectorAll(".term-tab").forEach(function (b) { b.classList.remove("active"); });
+          btn.classList.add("active");
+          out.textContent = views[btn.getAttribute("data-mode")];
+        });
+      });
+      var crt = document.getElementById("crtToggle");
+      crt.addEventListener("click", function () {
+        var on = document.body.classList.toggle("crt-on");
+        crt.textContent = on ? "[CRT FX: ON]" : "[CRT FX: OFF]";
+        crt.setAttribute("aria-pressed", String(on));
+      });
+    })();
+  </script>
+</body>
+</html>

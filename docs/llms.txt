@@ -1,0 +1,26 @@
+# Cipher Sentinel (`sentinel`)
+
+> Provable-safe, Kani-verified standalone Rust CLI cryptographic and post-quantum (NIST FIPS 203 ML-KEM, FIPS 204 ML-DSA, FIPS 205 SLH-DSA) TLS/SSH inventory scanner exporting Terminal, JSON, OWASP CycloneDX 1.6 CBOM, OASIS SARIF 2.1.0, and offline HTML reports (`AGPL-3.0-only`).
+
+Cipher Sentinel (`sentinel`) audits network endpoints (switches, routers, firewalls, wireless controllers, BMCs, servers) and local filesystem keys (`--local`) with zero OpenSSL/C dependencies, zero listening sockets, strict per-target TCP connection budgets, and 14 Kani CBMC formal proof harnesses.
+
+## Quickstart & CLI
+
+- Fast PQC check (`<= 1` TCP connection): `sentinel scan --target pq.cloudflareresearch.com:443 --mode fast`
+- CycloneDX 1.6 CBOM export (`<= 3` TCP connections): `sentinel scan --target example.com:443 --mode audit --format cbom -o cbom.json`
+- CI SARIF 2.1.0 policy gate: `sentinel scan --target api.example.com:443 --mode audit --fail-on high --format sarif -o findings.sarif`
+- Landlock-sandboxed local key scan: `sentinel scan --local /etc/ssh --local /etc/ssl/certs --format terminal`
+
+## Documentation
+
+- [Project Homepage](https://leifdavisson.github.io/cipher-sentinel/): Overview, interactive CLI mode output, and feature matrix.
+- [GitHub Repository & README](https://github.com/leifdavisson/cipher-sentinel/blob/main/README.md): Build steps (`Rust 1.89+`), scan modes, and companion ecosystem matrix.
+- [Formal Verification Proofs (PROOF.md)](https://github.com/leifdavisson/cipher-sentinel/blob/main/PROOF.md): Documentation of all 14 Kani CBMC proof harnesses in `crates/sentinel-verified`.
+- [Operations Manual (docs/OPERATIONS.md)](https://github.com/leifdavisson/cipher-sentinel/blob/main/docs/OPERATIONS.md): Change-window scan sizing, `--allow-private`, `--concurrency`, and per-IP rate caps.
+- [Safety Architecture (docs/SAFETY.md)](https://github.com/leifdavisson/cipher-sentinel/blob/main/docs/SAFETY.md): Capability-gated `net_shell`, `clippy.toml` disallowed-types, and Linux Landlock LSM isolation.
+- [Funding & Sponsorship (FUNDING.md)](https://github.com/leifdavisson/cipher-sentinel/blob/main/FUNDING.md): Sponsor PQC verification R&D on [Ko-fi](https://ko-fi.com/leifdavisson).
+
+## Optional
+
+- [Full Technical Digest (llms-full.txt)](https://leifdavisson.github.io/cipher-sentinel/llms-full.txt): Workspace crate layout, scan mode TCP budgets, post-quantum group IDs, finding codes, and licensing/CLA rules.
+- [Follow Your Technolust Lab Hub](https://leifdavisson.github.io/): Sister open-source security and network tools by Leif Davisson.

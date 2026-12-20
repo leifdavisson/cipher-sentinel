@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://leifdavisson.github.io/cipher-sentinel/sitemap.xml
+# LLM / AI Context Index: https://leifdavisson.github.io/cipher-sentinel/llms.txt
