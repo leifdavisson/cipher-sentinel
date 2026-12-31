@@ -448,8 +448,12 @@ fn enterprise_254_host_slash24_scale_sweep_validates_cbom_sarif_html_in_bounded_
 
     // Windows Winsock retries closed ports for ~2.0s before returning WSAECONNREFUSED (`10061`):
     // 214 refused targets across 16 workers = ceil(214 / 16) = 14 waves * ~2.05s = ~28.7s on Windows.
+    // On macOS (`!multi_loopback`), all 254 distinct ports share one IP and serialize through the
+    // per-IP `40ms` pacer + `ip_in_flight` guard (~10-25s depending on runner timer coalescing).
     let max_expected = if cfg!(windows) {
         Duration::from_secs(45)
+    } else if !multi_loopback {
+        Duration::from_secs(35)
     } else {
         Duration::from_secs(20)
     };
