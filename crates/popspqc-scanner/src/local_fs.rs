@@ -595,14 +595,18 @@ mod tests {
         assert!(!is_excluded_os_path(Path::new("/sysadmin/.ssh/id_rsa")));
         assert!(!is_excluded_os_path(Path::new("/process/keys/app.key")));
 
-        // Paths that resolve into `/dev` via `..` are caught at depth 0 as ExcludedOsPath
-        let batch = scan_local_path_detailed(Path::new("/tmp/../dev/null"));
+        // Paths that resolve into `/dev` via `..` are caught at depth 0 as ExcludedOsPath.
+        // Use `/usr/../dev/null` rather than `/tmp/../dev/null` because `/tmp` is a symlink
+        // to `/private/tmp` on macOS (`/private/dev/null` does not exist).
+        let traversing_dev = Path::new("/usr/../dev/null");
+        assert!(!is_excluded_os_path(traversing_dev));
+        let batch = scan_local_path_detailed(traversing_dev);
         assert!(
             batch
                 .skipped
                 .iter()
                 .any(|s| s.reason == LocalSkipReason::ExcludedOsPath),
-            "expected /tmp/../dev/null to be recorded as ExcludedOsPath, got {:?}",
+            "expected /usr/../dev/null to be recorded as ExcludedOsPath, got {:?}",
             batch.skipped
         );
     }
