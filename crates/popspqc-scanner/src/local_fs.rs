@@ -97,6 +97,8 @@ pub struct LocalScanBatch {
     pub discoveries: Vec<LocalAssetDiscovery>,
     pub skipped: Vec<SkippedLocalFile>,
     pub permission_denied_count: usize,
+    pub oversized_file_count: usize,
+    pub walk_limit_reached: bool,
 }
 
 /// Backwards-compatible helper returning discovered assets for `root`.
@@ -135,8 +137,11 @@ pub fn scan_local_path_detailed(root: &Path) -> LocalScanBatch {
 }
 
 fn record_skip(batch: &mut LocalScanBatch, path: &Path, reason: LocalSkipReason) {
-    if reason == LocalSkipReason::PermissionDenied {
-        batch.permission_denied_count += 1;
+    match reason {
+        LocalSkipReason::PermissionDenied => batch.permission_denied_count += 1,
+        LocalSkipReason::OversizedFile => batch.oversized_file_count += 1,
+        LocalSkipReason::WalkLimitReached => batch.walk_limit_reached = true,
+        _ => {}
     }
     if batch.skipped.len() < MAX_RECORDED_SKIPPED_FILES {
         batch.skipped.push(SkippedLocalFile {
@@ -198,6 +203,14 @@ fn walk_dir_bounded(
         }
         (canon, target_meta)
     } else {
+        if depth == 0 {
+            if let Ok(canon) = fs::canonicalize(path) {
+                if is_excluded_os_path(&canon) {
+                    record_skip(batch, path, LocalSkipReason::ExcludedOsPath);
+                    return;
+                }
+            }
+        }
         (path.to_path_buf(), sym_meta)
     };
 
@@ -252,6 +265,7 @@ fn walk_dir_bounded(
         sorted.sort();
         for child in sorted {
             if *visited >= MAX_WALK_FILES {
+                record_skip(batch, &child, LocalSkipReason::WalkLimitReached);
                 break;
             }
             walk_dir_bounded(&child, depth + 1, visited, dedup, batch);
@@ -317,23 +331,20 @@ fn is_excluded_windows_path_str(s: &str, file_stem: Option<&str>) -> bool {
 }
 
 fn is_excluded_os_path(path: &Path) -> bool {
-    let s = path.to_string_lossy();
     #[cfg(unix)]
     {
-        if s.starts_with("/proc") || s.starts_with("/sys") || s.starts_with("/dev") {
+        if path.starts_with("/proc") || path.starts_with("/sys") || path.starts_with("/dev") {
             return true;
         }
     }
     #[cfg(windows)]
     {
+        let s = path.to_string_lossy();
         if is_excluded_windows_path_str(&s, path.file_stem().and_then(|n| n.to_str())) {
             return true;
         }
     }
-    let _ = (
-        &s,
-        is_excluded_windows_path_str as fn(&str, Option<&str>) -> bool,
-    );
+    let _ = is_excluded_windows_path_str as fn(&str, Option<&str>) -> bool;
     false
 }
 
@@ -564,5 +575,81 @@ mod tests {
             "expected dangling symlink to be recorded as UnreadableEntry, got {:?}",
             batch.skipped
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_os_exclusion_matches_components_not_string_prefixes_and_catches_relative_paths() {
+        // Real pseudo-filesystems are excluded
+        assert!(is_excluded_os_path(Path::new("/proc")));
+        assert!(is_excluded_os_path(Path::new("/proc/self/environ")));
+        assert!(is_excluded_os_path(Path::new("/sys")));
+        assert!(is_excluded_os_path(Path::new("/sys/class/net")));
+        assert!(is_excluded_os_path(Path::new("/dev")));
+        assert!(is_excluded_os_path(Path::new("/dev/null")));
+
+        // Legitimate directories sharing a string prefix MUST NOT be excluded
+        assert!(!is_excluded_os_path(Path::new("/dev-certs/server.pem")));
+        assert!(!is_excluded_os_path(Path::new("/devops/ssl/cert.pem")));
+        assert!(!is_excluded_os_path(Path::new("/system/pki/ca.crt")));
+        assert!(!is_excluded_os_path(Path::new("/sysadmin/.ssh/id_rsa")));
+        assert!(!is_excluded_os_path(Path::new("/process/keys/app.key")));
+
+        // Paths that resolve into `/dev` via `..` are caught at depth 0 as ExcludedOsPath
+        let batch = scan_local_path_detailed(Path::new("/tmp/../dev/null"));
+        assert!(
+            batch
+                .skipped
+                .iter()
+                .any(|s| s.reason == LocalSkipReason::ExcludedOsPath),
+            "expected /tmp/../dev/null to be recorded as ExcludedOsPath, got {:?}",
+            batch.skipped
+        );
+    }
+
+    #[test]
+    fn oversized_file_is_counted_even_after_skip_list_cap_is_full() {
+        let dir =
+            std::env::temp_dir().join(format!("popspqc_oversized_cap_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Fill `batch.skipped` beyond MAX_RECORDED_SKIPPED_FILES (64) with sorted earlier entries
+        for i in 0..(MAX_RECORDED_SKIPPED_FILES + 8) {
+            let sub = dir.join(format!("aaa_{i:03}"));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::symlink;
+                symlink(dir.join("missing_target"), &sub).unwrap();
+            }
+            #[cfg(not(unix))]
+            {
+                // On Windows without symlink privileges, create an oversized file directly later;
+                // create harmless non-candidate files here so the test remains portable.
+                fs::write(&sub, b"x").unwrap();
+            }
+        }
+        // Sorted after `aaa_*`: a candidate `.pem` file exceeding MAX_LOCAL_FILE_BYTES (1 MiB)
+        let big = dir.join("zzz_oversized.pem");
+        fs::write(&big, vec![b'A'; (MAX_LOCAL_FILE_BYTES as usize) + 64]).unwrap();
+
+        let batch = scan_local_path_detailed(&dir);
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            batch.oversized_file_count, 1,
+            "oversized_file_count must track oversized files even if skipped list is capped"
+        );
+        #[cfg(unix)]
+        {
+            assert_eq!(batch.skipped.len(), MAX_RECORDED_SKIPPED_FILES);
+            assert!(
+                !batch
+                    .skipped
+                    .iter()
+                    .any(|s| s.reason == LocalSkipReason::OversizedFile),
+                "expected skip list to be full before zzz_oversized.pem"
+            );
+        }
     }
 }

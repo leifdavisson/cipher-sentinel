@@ -112,6 +112,14 @@ impl ScanReport {
     }
 }
 
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
+}
+
+fn is_false_bool(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanReport {
     pub scanned_at: DateTime<Utc>,
@@ -122,6 +130,10 @@ pub struct ScanReport {
     pub local_skipped: Vec<SkippedLocalFile>,
     #[serde(default)]
     pub local_permission_denied_count: usize,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub local_oversized_count: usize,
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub local_walk_limit_reached: bool,
     pub findings: Vec<Finding>,
 }
 
@@ -449,6 +461,8 @@ pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, popspqc_rules:
     let mut local_discoveries = Vec::new();
     let mut local_skipped = Vec::new();
     let mut local_permission_denied_count = 0usize;
+    let mut local_oversized_count = 0usize;
+    let mut local_walk_limit_reached = false;
 
     for path in &config.local_paths {
         let batch = scan_local_path_detailed(path);
@@ -461,6 +475,8 @@ pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, popspqc_rules:
         }
         local_discoveries.extend(batch.discoveries);
         local_permission_denied_count += batch.permission_denied_count;
+        local_oversized_count += batch.oversized_file_count;
+        local_walk_limit_reached |= batch.walk_limit_reached;
         for sk in batch.skipped {
             if local_skipped.len() < MAX_RECORDED_SKIPPED_FILES {
                 local_skipped.push(sk);
@@ -482,6 +498,8 @@ pub fn execute_scan(config: &ScanJobConfig) -> Result<ScanReport, popspqc_rules:
         local_discoveries,
         local_skipped,
         local_permission_denied_count,
+        local_oversized_count,
+        local_walk_limit_reached,
         findings,
     })
 }

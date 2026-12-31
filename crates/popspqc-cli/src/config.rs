@@ -19,6 +19,7 @@ use crate::cli::{CliFailOnSeverity, CliOutputFormat, CliScanMode, ScanArgs};
 use crate::error::CliError;
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TomlFileConfig {
     pub mode: Option<CliScanMode>,
     pub targets: Option<Vec<String>>,
@@ -54,10 +55,22 @@ impl TomlFileConfig {
     }
 }
 
+fn resolve_config_relative_path(path: PathBuf, cfg_dir: Option<&Path>) -> PathBuf {
+    if path.is_relative() {
+        if let Some(dir) = cfg_dir {
+            return dir.join(path);
+        }
+    }
+    path
+}
+
 pub fn resolve_scan_plan(args: ScanArgs) -> Result<ResolvedScanPlan, CliError> {
-    let file_cfg = match &args.config {
-        Some(cfg_path) => TomlFileConfig::load(cfg_path)?,
-        None => TomlFileConfig::default(),
+    let (file_cfg, cfg_dir) = match &args.config {
+        Some(cfg_path) => (
+            TomlFileConfig::load(cfg_path)?,
+            cfg_path.parent().filter(|p| !p.as_os_str().is_empty()),
+        ),
+        None => (TomlFileConfig::default(), None),
     };
 
     let max_hosts = args
@@ -77,7 +90,12 @@ pub fn resolve_scan_plan(args: ScanArgs) -> Result<ResolvedScanPlan, CliError> {
         raw_specs.extend(cfg_targets);
     }
 
-    if let Some(tf_path) = args.targets_file.or(file_cfg.targets_file) {
+    let resolved_targets_file = args.targets_file.or_else(|| {
+        file_cfg
+            .targets_file
+            .map(|p| resolve_config_relative_path(p, cfg_dir))
+    });
+    if let Some(tf_path) = resolved_targets_file {
         let tf_entries = load_targets_file(&tf_path)?;
         raw_specs.extend(tf_entries);
     }
@@ -87,7 +105,12 @@ pub fn resolve_scan_plan(args: ScanArgs) -> Result<ResolvedScanPlan, CliError> {
     let local_paths = if !args.local.is_empty() {
         args.local
     } else {
-        file_cfg.local_paths.unwrap_or_default()
+        file_cfg
+            .local_paths
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| resolve_config_relative_path(p, cfg_dir))
+            .collect()
     };
 
     if targets.is_empty() && local_paths.is_empty() {
@@ -159,6 +182,8 @@ fn load_targets_file(path: &Path) -> Result<Vec<String>, CliError> {
             path.display()
         ))
     })?;
+
+    let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
 
     let mut specs = Vec::new();
     for raw_line in content.lines() {

@@ -110,6 +110,8 @@ fn main() {
         local_discoveries: Vec::new(),
         local_skipped: Vec::new(),
         local_permission_denied_count: 0,
+        local_oversized_count: 0,
+        local_walk_limit_reached: false,
         findings,
     };
 

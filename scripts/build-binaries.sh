@@ -102,7 +102,7 @@ package_win "x86_64-pc-windows-gnu" "windows-x86_64"
 
 (
   cd "$DIST_DIR"
-  sha256_manifest popspqc-*.tar.gz popspqc-*.zip popspqc-linux-* popspqc-windows-*.exe > SHA256SUMS
+  sha256_manifest popspqc-*.tar.gz popspqc-*.zip popspqc-linux-x86_64 popspqc-linux-aarch64 popspqc-windows-*.exe > SHA256SUMS
 )
 
 echo "==> Build complete! Artifacts in $DIST_DIR:"

@@ -639,3 +639,125 @@ fn sarif_cli_output_validates_against_pinned_schema() {
 
     let _ = fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn sarif_cli_bare_local_filename_and_spaces_validate_against_pinned_schema() {
+    let root = workspace_root();
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "popspqc_sarif_bare_and_space_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    let space_dir = tmp_dir.join("My Keys");
+    fs::create_dir_all(&space_dir).unwrap();
+
+    let key_line = format!("{}\n", make_synthetic_ssh_rsa_1024_line());
+    fs::write(tmp_dir.join("authorized_keys"), &key_line).unwrap();
+    fs::write(space_dir.join("authorized_keys"), &key_line).unwrap();
+
+    // 1. Bare relative filename from its parent directory MUST NOT emit `tls://authorized_keys`
+    let bare_sarif = tmp_dir.join("bare.sarif.json");
+    let st_bare = Command::new(popspqc_bin())
+        .current_dir(&tmp_dir)
+        .args([
+            "scan",
+            "-l",
+            "authorized_keys",
+            "-f",
+            "sarif",
+            "-o",
+            bare_sarif.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(st_bare.success());
+    let bare_doc: Value = serde_json::from_str(&fs::read_to_string(&bare_sarif).unwrap()).unwrap();
+    let bare_uri = bare_doc["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
+        ["artifactLocation"]["uri"]
+        .as_str()
+        .unwrap();
+    assert_eq!(bare_uri, "authorized_keys");
+
+    // 2. Path containing spaces MUST percent-encode `%20` in `file://` URI
+    let space_sarif = tmp_dir.join("space.sarif.json");
+    let st_space = Command::new(popspqc_bin())
+        .args([
+            "scan",
+            "-l",
+            space_dir.join("authorized_keys").to_str().unwrap(),
+            "-f",
+            "sarif",
+            "-o",
+            space_sarif.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(st_space.success());
+    let space_doc: Value =
+        serde_json::from_str(&fs::read_to_string(&space_sarif).unwrap()).unwrap();
+    let space_uri = space_doc["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
+        ["artifactLocation"]["uri"]
+        .as_str()
+        .unwrap();
+    assert!(
+        space_uri.contains("My%20Keys/authorized_keys") && !space_uri.contains(' '),
+        "expected percent-encoded URI without raw spaces, got: {space_uri}"
+    );
+
+    if Command::new("python3")
+        .args(["-c", "import jsonschema"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+    {
+        for p in [&bare_sarif, &space_sarif] {
+            let py_st = Command::new("python3")
+                .arg(root.join("scripts/validate-schemas.py"))
+                .args(["--kind", "sarif", "--input", p.to_str().unwrap()])
+                .status()
+                .unwrap();
+            assert!(py_st.success(), "validate-schemas.py rejected {p:?}");
+        }
+    }
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn release_workflow_and_build_script_have_no_stale_branding_timeouts_or_duplicate_checksum_globs() {
+    let root = workspace_root();
+
+    let release_yml = root.join(".github/workflows/release.yml");
+    if release_yml.exists() {
+        let content = fs::read_to_string(&release_yml).unwrap();
+        assert!(
+            !content.contains("`sentinel "),
+            "release.yml still contains stale `sentinel` CLI branding"
+        );
+        assert!(
+            content.contains("popspqc {ver}"),
+            "release.yml must stamp verified `popspqc <ver>` CLI version"
+        );
+        assert!(
+            !content.contains("urlopen(req)"),
+            "release.yml urllib.request.urlopen must specify an explicit timeout"
+        );
+        assert!(
+            content.contains("urlopen(req, timeout="),
+            "release.yml must pass timeout= to urllib.request.urlopen"
+        );
+    }
+
+    let build_sh = root.join("scripts/build-binaries.sh");
+    if build_sh.exists() {
+        let content = fs::read_to_string(&build_sh).unwrap();
+        assert!(
+            !content.contains("popspqc-linux-*"),
+            "scripts/build-binaries.sh must not use `popspqc-linux-*` glob that duplicates .tar.gz entries in SHA256SUMS"
+        );
+        assert!(
+            !content.as_bytes().contains(&b'\r'),
+            "scripts/build-binaries.sh must remain LF-only"
+        );
+    }
+}

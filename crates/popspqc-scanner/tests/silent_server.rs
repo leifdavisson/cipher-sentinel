@@ -88,3 +88,32 @@ fn silent_ssh_server_is_reported_as_timeout() {
     let err = t.skipped_or_error.as_deref().unwrap_or_default();
     assert!(err.contains("sent no reply within 400 ms"), "{err}");
 }
+
+#[test]
+fn exchange_ssh_kexinit_returns_no_reply_timeout_variant_on_silent_server() {
+    use popspqc_core::ssh_prober::build_ssh_probe_payload;
+    use popspqc_scanner::net_shell::{exchange_ssh_kexinit, NetShellError};
+    use popspqc_verified::ip_filter::IpPolicy;
+    use popspqc_verified::permits::{SafeSocketAddr, TargetBudget};
+    use popspqc_verified::rate_limiter::RateLimiter;
+
+    let Some(ip) = detect_local_private_ip() else {
+        return;
+    };
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let addr = spawn_silent_server(ip, Arc::clone(&accepted));
+
+    let safe = SafeSocketAddr::try_new(addr, IpPolicy::AllowEnterprisePrivate).unwrap();
+    let mut rl = RateLimiter::new(10);
+    let permit = rl.try_acquire(1).unwrap();
+    let mut budget = TargetBudget::new(ScanMode::Fast);
+    let slot = budget.take_slot().unwrap();
+    let payload = build_ssh_probe_payload();
+
+    let err = exchange_ssh_kexinit(safe, permit, slot, &payload, Duration::from_millis(120))
+        .expect_err("silent SSH server must return Err(NoReplyTimeout), not Ok(vec![])");
+    assert!(
+        matches!(err, NetShellError::NoReplyTimeout { .. }),
+        "expected NoReplyTimeout, got {err:?}"
+    );
+}

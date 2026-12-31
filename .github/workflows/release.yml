@@ -175,23 +175,38 @@ jobs:
             sha256sum -c SHA256SUMS
           )
 
-          {
-            cat docs/VERIFICATION_SUMMARY_RC1.md
-            echo ""
-            echo "---"
-            echo ""
-            echo "## 4. Automated Single-Commit Build Provenance & Checksums"
-            echo ""
-            echo "- **Built From Commit SHA:** \`${GH_SHA}\`"
-            echo "- **Verified CLI Version:** \`sentinel ${CARGO_VER}\`"
-            echo ""
-            echo "### \`SHA256SUMS\`"
-            echo '```text'
-            cat release_assets/SHA256SUMS
-            echo '```'
-          } > release_assets/VERIFICATION_SUMMARY.md
-
           export CARGO_VER
+          python3 - <<'PY' > release_assets/VERIFICATION_SUMMARY.md
+          import os
+          import pathlib
+          import re
+
+          ver = os.environ["CARGO_VER"]
+          sha = os.environ["GH_SHA"]
+          checksums = pathlib.Path("release_assets/SHA256SUMS").read_text(encoding="utf-8").strip()
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+
+          def extract_section(heading: str) -> str | None:
+              pat = rf"^## \[{re.escape(heading)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+              m = re.search(pat, changelog, flags=re.MULTILINE | re.DOTALL)
+              return m.group(1).strip() if m else None
+
+          notes = extract_section(ver) or extract_section("Unreleased") or "See `CHANGELOG.md` for details."
+
+          print(f"# PopsPQC `v{ver}` Release Summary\n")
+          print(notes)
+          print("\n---\n")
+          print("## Automated Single-Commit Build Provenance & Checksums\n")
+          print(f"- **Built From Commit SHA:** `{sha}`")
+          print(f"- **Verified CLI Version:** `popspqc {ver}`")
+          print("- **License:** GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)")
+          print("- **Historical RC1 Verification Ledger:** [`docs/VERIFICATION_SUMMARY_RC1.md`](docs/VERIFICATION_SUMMARY_RC1.md)\n")
+          print("### `SHA256SUMS`\n")
+          print("```text")
+          print(checksums)
+          print("```")
+          PY
+
           python3 - <<'PY'
           import json
           import os
@@ -225,7 +240,7 @@ jobs:
               req.add_header("X-GitHub-Api-Version", "2022-11-28")
               if data is not None:
                   req.add_header("Content-Type", content_type)
-              with urllib.request.urlopen(req) as resp:
+              with urllib.request.urlopen(req, timeout=60) as resp:
                   raw = resp.read()
                   return json.loads(raw.decode("utf-8")) if raw else None
 

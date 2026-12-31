@@ -249,20 +249,11 @@ fn live_openssl_s_server_tls13_p256_hrr_succeeds_over_ipv6_or_ipv4_on_single_con
     let _ = fs::remove_dir_all(&tmp_dir);
 }
 
-#[test]
-fn enterprise_254_host_slash24_scale_sweep_validates_cbom_sarif_html_in_bounded_time() {
-    let Some(ip) = detect_local_private_ipv4() else {
-        return;
-    };
-
-    // Spawn 1 live TLS 1.2 RSA-2048 server + 1 live OpenSSH server + 1 refused port to simulate a realistic
-    // 254-host `/24` management subnet (where ~20% of hosts answer TLS/SSH and ~80% refuse port 443).
-    let tls_listener = TcpListener::bind(SocketAddr::new(ip, 0)).unwrap();
-    let tls_addr = tls_listener.local_addr().unwrap();
-    let cert_der = build_synthetic_x509_der_rsa2048();
-
+fn spawn_scale_tls12_listener(bind_ip: IpAddr, cert_der: Vec<u8>) -> SocketAddr {
+    let listener = TcpListener::bind(SocketAddr::new(bind_ip, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
     thread::spawn(move || {
-        while let Ok((mut stream, _)) = tls_listener.accept() {
+        while let Ok((mut stream, _)) = listener.accept() {
             let cert_copy = cert_der.clone();
             thread::spawn(move || {
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
@@ -312,11 +303,14 @@ fn enterprise_254_host_slash24_scale_sweep_validates_cbom_sarif_html_in_bounded_
             });
         }
     });
+    addr
+}
 
-    let ssh_listener = TcpListener::bind(SocketAddr::new(ip, 0)).unwrap();
-    let ssh_addr = ssh_listener.local_addr().unwrap();
+fn spawn_scale_ssh_listener(bind_ip: IpAddr) -> SocketAddr {
+    let listener = TcpListener::bind(SocketAddr::new(bind_ip, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
     thread::spawn(move || {
-        while let Ok((mut stream, _)) = ssh_listener.accept() {
+        while let Ok((mut stream, _)) = listener.accept() {
             thread::spawn(move || {
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                 let mut buf = [0u8; 1024];
@@ -328,40 +322,142 @@ fn enterprise_254_host_slash24_scale_sweep_validates_cbom_sarif_html_in_bounded_
             });
         }
     });
+    addr
+}
 
-    let refused_port = {
-        let l = TcpListener::bind(SocketAddr::new(ip, 0)).unwrap();
-        l.local_addr().unwrap().port()
-    };
-    let refused_addr = SocketAddr::new(ip, refused_port);
+#[test]
+fn enterprise_254_host_slash24_scale_sweep_validates_cbom_sarif_html_in_bounded_time() {
+    use std::net::Ipv4Addr;
 
-    // Build a 254-entry `--targets-file` representing a full `/24` enterprise sweep:
-    // - 24 live TLS endpoints
-    // - 16 live SSH endpoints
-    // - 214 closed/refused ports
+    // Build 254 genuinely DISTINCT endpoints (24 TLS + 16 SSH + 214 refused) so
+    // `merge_duplicate_targets` never collapses the scale sweep.
+    // On Linux/Windows where `127.0.0.0/8` aliases bind natively, use 254 distinct `/24` IPs
+    // (`127.0.0.1`..`127.0.0.254`) so all 16 workers run in parallel without per-IP serialization.
+    // On macOS (where only `127.0.0.1` is bound on `lo0`), bind 254 distinct ephemeral ports.
+    let multi_loopback = TcpListener::bind("127.0.0.2:0").is_ok();
+    let fallback_ip = detect_local_private_ipv4().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let cert_der = build_synthetic_x509_der_rsa2048();
+
+    let mut target_lines = Vec::with_capacity(254);
+    if multi_loopback {
+        for octet in 1u8..=24 {
+            let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, octet));
+            let addr = spawn_scale_tls12_listener(ip, cert_der.clone());
+            target_lines.push(addr.to_string());
+        }
+        for octet in 25u8..=40 {
+            let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, octet));
+            let addr = spawn_scale_ssh_listener(ip);
+            target_lines.push(format!("ssh://{addr}"));
+        }
+        // Reserve one ephemeral port on 127.0.0.41 and drop it; every `127.0.0.41..=254` IP is distinct.
+        let closed_port = {
+            let l = TcpListener::bind("127.0.0.41:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        for octet in 41u8..=254 {
+            target_lines.push(format!("127.0.0.{octet}:{closed_port}"));
+        }
+    } else {
+        for _ in 0..24 {
+            let addr = spawn_scale_tls12_listener(fallback_ip, cert_der.clone());
+            target_lines.push(addr.to_string());
+        }
+        for _ in 0..16 {
+            let addr = spawn_scale_ssh_listener(fallback_ip);
+            target_lines.push(format!("ssh://{addr}"));
+        }
+        // Hold all 214 ephemeral listeners open until collected so every refused port is unique.
+        let reserved: Vec<TcpListener> = (0..214)
+            .map(|_| TcpListener::bind(SocketAddr::new(fallback_ip, 0)).unwrap())
+            .collect();
+        let refused_addrs: Vec<SocketAddr> =
+            reserved.iter().map(|l| l.local_addr().unwrap()).collect();
+        drop(reserved);
+        for addr in refused_addrs {
+            target_lines.push(addr.to_string());
+        }
+    }
+    assert_eq!(target_lines.len(), 254);
+
     let tmp_dir = std::env::temp_dir().join(format!("popspqc_scale254_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).unwrap();
     let targets_path = tmp_dir.join("slash24_targets.txt");
 
     let mut lines = String::with_capacity(8192);
-    lines.push_str("# Synthetic 254-host /24 scale sweep\n");
-    for i in 0..254 {
-        if i < 24 {
-            lines.push_str(&format!("{tls_addr}\n"));
-        } else if i < 40 {
-            lines.push_str(&format!("ssh://{ssh_addr}\n"));
-        } else {
-            lines.push_str(&format!("{refused_addr}\n"));
-        }
+    lines.push_str("# Synthetic 254-host /24 scale sweep (254 distinct endpoints)\n");
+    for entry in &target_lines {
+        lines.push_str(entry);
+        lines.push('\n');
     }
     fs::write(&targets_path, lines).unwrap();
 
+    let json_path = tmp_dir.join("scale.json");
     let cbom_path = tmp_dir.join("scale.cbom.json");
     let sarif_path = tmp_dir.join("scale.sarif.json");
     let html_path = tmp_dir.join("scale.html");
 
     let t0 = Instant::now();
+    let json_out = Command::new(popspqc_bin())
+        .args([
+            "scan",
+            "-T",
+            targets_path.to_str().unwrap(),
+            "-m",
+            "fast",
+            "-j",
+            "16",
+            "--max-rps",
+            "100",
+            "--allow-loopback",
+            "--format",
+            "json",
+            "-o",
+            json_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let sweep_elapsed = t0.elapsed();
+    assert_eq!(
+        json_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+
+    // Assert every single one of the 254 distinct endpoints was actually scanned (no silent dedup collapse).
+    let parsed_json: Value =
+        serde_json::from_str(&fs::read_to_string(&json_path).unwrap()).unwrap();
+    let outcomes = parsed_json["target_outcomes"].as_array().unwrap();
+    assert_eq!(
+        outcomes.len(),
+        254,
+        "254-host scale sweep must scan all 254 distinct endpoints"
+    );
+    let tls_ok = outcomes
+        .iter()
+        .filter(|o| !o["tls_probes"].as_array().unwrap().is_empty())
+        .count();
+    let ssh_ok = outcomes
+        .iter()
+        .filter(|o| o["ssh_probe"].is_object())
+        .count();
+    assert_eq!(tls_ok, 24, "expected 24 live TLS endpoints scanned");
+    assert_eq!(ssh_ok, 16, "expected 16 live SSH endpoints scanned");
+
+    // Windows Winsock retries closed ports for ~2.0s before returning WSAECONNREFUSED (`10061`):
+    // 214 refused targets across 16 workers = ceil(214 / 16) = 14 waves * ~2.05s = ~28.7s on Windows.
+    let max_expected = if cfg!(windows) {
+        Duration::from_secs(45)
+    } else {
+        Duration::from_secs(20)
+    };
+    assert!(
+        sweep_elapsed < max_expected,
+        "254-host /24 sweep took {sweep_elapsed:?} (expected < {max_expected:?})"
+    );
+
     let cbom_out = Command::new(popspqc_bin())
         .args([
             "scan",
@@ -373,7 +469,7 @@ fn enterprise_254_host_slash24_scale_sweep_validates_cbom_sarif_html_in_bounded_
             "16",
             "--max-rps",
             "100",
-            "--allow-private",
+            "--allow-loopback",
             "--format",
             "cbom",
             "-o",
@@ -381,23 +477,11 @@ fn enterprise_254_host_slash24_scale_sweep_validates_cbom_sarif_html_in_bounded_
         ])
         .output()
         .unwrap();
-    let cbom_elapsed = t0.elapsed();
     assert_eq!(
         cbom_out.status.code(),
         Some(0),
         "stderr: {}",
         String::from_utf8_lossy(&cbom_out.stderr)
-    );
-    // Windows Winsock retries local closed ports for ~2.0s before returning WSAECONNREFUSED (`10061`):
-    // 214 refused targets across 16 workers = ceil(214 / 16) = 14 waves * ~2.05s = ~28.7s on Windows vs ~10.1s on Linux/macOS!
-    let max_expected = if cfg!(windows) {
-        Duration::from_secs(45)
-    } else {
-        Duration::from_secs(20)
-    };
-    assert!(
-        cbom_elapsed < max_expected,
-        "254-host /24 sweep took {cbom_elapsed:?} (expected < {max_expected:?})"
     );
 
     // Also export SARIF and HTML on the 254-host set to verify schema + CSP + deduplication at scale
@@ -412,7 +496,7 @@ fn enterprise_254_host_slash24_scale_sweep_validates_cbom_sarif_html_in_bounded_
             "16",
             "--max-rps",
             "100",
-            "--allow-private",
+            "--allow-loopback",
             "--format",
             "sarif",
             "-o",
@@ -433,7 +517,7 @@ fn enterprise_254_host_slash24_scale_sweep_validates_cbom_sarif_html_in_bounded_
             "16",
             "--max-rps",
             "100",
-            "--allow-private",
+            "--allow-loopback",
             "--format",
             "html",
             "-o",
@@ -480,7 +564,7 @@ fn enterprise_254_host_slash24_scale_sweep_validates_cbom_sarif_html_in_bounded_
     }
 
     println!(
-        "SCALE 254-HOST /24 OK: completed in {cbom_elapsed:?} (cbom={}B, sarif={}B, html={}B)",
+        "SCALE 254-HOST /24 OK: 254 distinct endpoints completed in {sweep_elapsed:?} (cbom={}B, sarif={}B, html={}B)",
         fs::metadata(&cbom_path).unwrap().len(),
         fs::metadata(&sarif_path).unwrap().len(),
         html_str.len()

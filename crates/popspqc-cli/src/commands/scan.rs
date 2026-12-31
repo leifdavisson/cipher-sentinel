@@ -45,10 +45,14 @@ pub fn evaluate_exit_code(report: &ScanReport, fail_on: Option<Severity>) -> Exi
     });
 
     let any_incomplete_local = report.local_permission_denied_count > 0
+        || report.local_oversized_count > 0
+        || report.local_walk_limit_reached
         || report.local_skipped.iter().any(|s| {
             matches!(
                 s.reason,
-                LocalSkipReason::PermissionDenied | LocalSkipReason::OversizedFile
+                LocalSkipReason::PermissionDenied
+                    | LocalSkipReason::OversizedFile
+                    | LocalSkipReason::WalkLimitReached
             )
         });
 
@@ -108,4 +112,33 @@ pub fn execute(args: ScanArgs) -> Result<ExitCode, CliError> {
     }
 
     Ok(evaluate_exit_code(&report, plan.fail_on))
+}
+
+#[cfg(test)]
+mod tests {
+    use popspqc_rules::Severity;
+    use popspqc_scanner::engine::{execute_scan, ScanJobConfig, ScanReport};
+
+    use super::*;
+
+    fn empty_report() -> ScanReport {
+        execute_scan(&ScanJobConfig::default()).expect("empty scan report")
+    }
+
+    #[test]
+    fn fail_on_returns_exit_3_on_oversized_count_or_walk_limit_reached() {
+        let mut oversized = empty_report();
+        oversized.local_oversized_count = 1;
+        assert_eq!(
+            evaluate_exit_code(&oversized, Some(Severity::High)),
+            ExitCode::from(EXIT_OPERATIONAL_OR_INCOMPLETE)
+        );
+
+        let mut walk_limited = empty_report();
+        walk_limited.local_walk_limit_reached = true;
+        assert_eq!(
+            evaluate_exit_code(&walk_limited, Some(Severity::High)),
+            ExitCode::from(EXIT_OPERATIONAL_OR_INCOMPLETE)
+        );
+    }
 }

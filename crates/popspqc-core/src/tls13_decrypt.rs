@@ -396,9 +396,10 @@ pub fn try_decrypt_tls13_certificates_with_transcript(
         0x1301 | 0x1303 => derive_sha256_hs_keys(cipher_suite, shared_secret, transcript),
         0x1302 => derive_sha384_hs_keys(shared_secret, transcript),
         other => {
-            // TODO(sprint-2): Add TLS_AES_128_CCM_SHA256 (0x1304) record decryption if needed for IoT devices.
             return Tls13CertOutcome::StubPending {
-                reason: format!("TODO(sprint-2): TLS 1.3 cipher 0x{other:04X} AEAD decryptor stub"),
+                reason: format!(
+                    "Unsupported TLS 1.3 cipher 0x{other:04X} for certificate decryption"
+                ),
             };
         }
     };
@@ -430,9 +431,8 @@ pub fn try_decrypt_tls13_certificates_with_transcript(
                     if let Ok(msgs) = split_handshake_messages(&decrypted_hs_stream) {
                         for (msg_type, body, _) in msgs {
                             if msg_type == 25 {
-                                // TODO(sprint-2): Implement RFC 8879 brotli/zlib CertificateCompression decoding.
                                 return Tls13CertOutcome::StubPending {
-                                    reason: "TODO(sprint-2): Server sent RFC 8879 CompressedCertificate (msg 25)".to_string(),
+                                    reason: "Unsupported RFC 8879 CompressedCertificate (msg 25) extension".to_string(),
                                 };
                             }
                             if msg_type == 11 {
@@ -690,4 +690,25 @@ fn decrypt_single_tls13_record(
         .pop()
         .ok_or_else(|| "malformed TLSInnerPlaintext (all zeros)".to_string())?;
     Ok((inner_type, buffer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stub_pending_diagnostics_do_not_leak_internal_todo_markers() {
+        let outcome =
+            try_decrypt_tls13_certificates(0x1304, &[0x11; 32], &[0x01; 8], &[0x02; 8], &[]);
+        match outcome {
+            Tls13CertOutcome::StubPending { reason } => {
+                assert!(
+                    !reason.contains("TODO"),
+                    "production StubPending reason leaked internal TODO marker: {reason}"
+                );
+                assert!(reason.contains("0x1304"), "{reason}");
+            }
+            other => panic!("expected StubPending for 0x1304, got {other:?}"),
+        }
+    }
 }

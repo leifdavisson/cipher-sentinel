@@ -177,3 +177,45 @@ fn report_only_scan_of_unscannable_target_exits_3_and_does_not_claim_no_findings
     assert!(!stdout.contains("No cryptographic policy findings detected."));
     assert!(stdout.contains("could not be scanned"));
 }
+
+#[test]
+fn fail_on_returns_exit_code_3_on_oversized_local_file_even_after_64_other_skips() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("popspqc_failon_oversized_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).unwrap();
+
+    // Populate > 64 skipped entries sorted before `zzz_big.pem` so `local_skipped` fills up
+    #[cfg(unix)]
+    for i in 0..70 {
+        std::os::unix::fs::symlink(
+            tmp_dir.join("missing_target"),
+            tmp_dir.join(format!("aaa_{i:03}")),
+        )
+        .unwrap();
+    }
+    fs::write(tmp_dir.join("zzz_big.pem"), vec![b'X'; 1_048_576 + 128]).unwrap();
+
+    let out = Command::new(popspqc_bin())
+        .args([
+            "scan",
+            "--local",
+            tmp_dir.to_str().unwrap(),
+            "--fail-on",
+            "critical",
+            "-f",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    let _ = fs::remove_dir_all(&tmp_dir);
+
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "oversized file past 64-skip cap must still trigger exit code 3 under --fail-on; stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(parsed["local_oversized_count"].as_u64(), Some(1));
+}

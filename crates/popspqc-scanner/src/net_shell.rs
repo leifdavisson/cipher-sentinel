@@ -275,7 +275,13 @@ pub fn exchange_ssh_kexinit(
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            break;
+            if !out.is_empty() {
+                break;
+            }
+            early_probe_transport_exit(stream);
+            return Err(NetShellError::NoReplyTimeout {
+                waited_ms: timeout.as_millis(),
+            });
         }
         stream
             .set_read_timeout(Some(remaining))
