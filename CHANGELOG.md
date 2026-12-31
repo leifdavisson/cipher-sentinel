@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- **Project Rebrand (`Cipher Sentinel` → `PopsPQC`):** Renamed the project, repository (`leifdavisson/popspqc`), CLI binary (`popspqc`), and workspace crates (`popspqc-verified`, `popspqc-core`, `popspqc-rules`, `popspqc-scanner`, `popspqc-output`, `popspqc-cli`, `popspqc-testgen`) to eliminate namespace collisions with existing commercial `Cipher Sentinel` / `Cypher Sentinel` entities. Added brand identity guide (`docs/BRAND_POPSPQC.md`) and visual assets (`docs/brand/`).
+- **2027-Q1 Cryptographic Rules & Quarterly Runbook (`2027-01-01`):** Updated embedded algorithm, compliance, and remediation databases (`crates/popspqc-rules/data/`) and rule engine for the Dec 30, 2026 USG Joint Statement (ONCD/NSA/CISA/NIST/ODNI), NIST's accelerated transition schedule (`<384`-bit elliptic curves including P-256 and Ed25519 deprecated immediately and disallowed after `2027-12-31`; RSA `>=2048` and `>=384`-bit curves deprecated `2028-12-31`, disallowed `2032-12-31`), the Jan 1, 2027 NSA CNSA 2.0 NSS procurement gate, and OpenSSH's Dec 2026 `ecdsa-sha2-nistp384` / `ssh-mldsa87-p384` updates. Added `docs/CRYPTO_BASELINES_2027_Q1.md`.
+
 ## [0.1.0-beta.3] - 2026-12-06
 
 ### Security

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (C) 2026 Cipher Sentinel Contributors
+# Copyright (C) 2026 PopsPQC Contributors
 # SPDX-License-Identifier: AGPL-3.0-only
 """
 Offline CycloneDX 1.6 CBOM & OASIS SARIF 2.1.0 schema validator with

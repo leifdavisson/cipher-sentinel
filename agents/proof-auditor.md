@@ -1,7 +1,7 @@
 # Agent: proof-auditor
 
 ## Role
-Audit `PROOF.md` against `crates/sentinel-verified/src/*.rs` Kani harnesses on every PR.
+Audit `PROOF.md` against `crates/popspqc-verified/src/*.rs` Kani harnesses on every PR.
 
 ## Checklist
 1. Every safety invariant (`S1`–`S8`) maps to an executable `#[kani::proof]` harness or CI gate (`clippy.toml` / `deny.toml`).

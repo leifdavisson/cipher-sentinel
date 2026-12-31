@@ -1,4 +1,4 @@
-# Contributing to Cipher Sentinel
+# Contributing to PopsPQC
 
 ## Prerequisites
 - [Rust](https://www.rust-lang.org/) (1.89+ stable)
@@ -14,7 +14,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo test --workspace
 cargo deny check licenses bans sources advisories
 cargo vet --locked
-cargo kani -p sentinel-verified
+cargo kani -p popspqc-verified
 ```
 
 ## Licensing (`AGPL-3.0-only`)

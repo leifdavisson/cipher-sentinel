@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (C) 2026 Cipher Sentinel Contributors
+# Copyright (C) 2026 PopsPQC Contributors
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # Cross-compiles standalone binaries using 100% open-source toolchains (Rust + Zig):
@@ -55,20 +55,20 @@ mkdir -p "$DIST_DIR"
 
 echo "==> [1/5] Building static Linux x86_64 (x86_64-unknown-linux-musl)..."
 rustup target add x86_64-unknown-linux-musl >/dev/null 2>&1 || true
-cargo zigbuild --release --target x86_64-unknown-linux-musl -p sentinel-cli --bin sentinel
+cargo zigbuild --release --target x86_64-unknown-linux-musl -p popspqc-cli --bin popspqc
 
 echo "==> [2/5] Building static Linux ARM64 (aarch64-unknown-linux-musl)..."
 rustup target add aarch64-unknown-linux-musl >/dev/null 2>&1 || true
-cargo zigbuild --release --target aarch64-unknown-linux-musl -p sentinel-cli --bin sentinel
+cargo zigbuild --release --target aarch64-unknown-linux-musl -p popspqc-cli --bin popspqc
 
 echo "==> [3/5] Building standalone Windows x86_64 .exe (x86_64-pc-windows-gnu via Zig)..."
 rustup target add x86_64-pc-windows-gnu >/dev/null 2>&1 || true
-cargo zigbuild --release --target x86_64-pc-windows-gnu -p sentinel-cli --bin sentinel
+cargo zigbuild --release --target x86_64-pc-windows-gnu -p popspqc-cli --bin popspqc
 
 echo "==> [4/5] Verifying Windows ARM64 & macOS Intel/Apple Silicon targets (cargo check)..."
 for chk_target in aarch64-pc-windows-msvc x86_64-apple-darwin aarch64-apple-darwin; do
   rustup target add "$chk_target" >/dev/null 2>&1 || true
-  cargo check --release --target "$chk_target" -p sentinel-cli --bin sentinel
+  cargo check --release --target "$chk_target" -p popspqc-cli --bin popspqc
 done
 
 echo "==> [5/5] Packaging AGPL-3.0-only §6 release bundles..."
@@ -77,10 +77,10 @@ package_unix() {
   local name="$2"
   local stage="$DIST_DIR/stage-$name"
   mkdir -p "$stage"
-  cp "target/$target/release/sentinel" "$stage/sentinel"
+  cp "target/$target/release/popspqc" "$stage/popspqc"
   cp LICENSE SOURCE_OFFER.md THIRD_PARTY_NOTICES.md README.md CHANGELOG.md "$stage/"
-  cp "target/$target/release/sentinel" "$DIST_DIR/sentinel-$name"
-  tar -C "$stage" -czf "$DIST_DIR/sentinel-$name.tar.gz" .
+  cp "target/$target/release/popspqc" "$DIST_DIR/popspqc-$name"
+  tar -C "$stage" -czf "$DIST_DIR/popspqc-$name.tar.gz" .
   rm -rf "$stage"
 }
 
@@ -89,10 +89,10 @@ package_win() {
   local name="$2"
   local stage="$DIST_DIR/stage-$name"
   mkdir -p "$stage"
-  cp "target/$target/release/sentinel.exe" "$stage/sentinel.exe"
+  cp "target/$target/release/popspqc.exe" "$stage/popspqc.exe"
   cp LICENSE SOURCE_OFFER.md THIRD_PARTY_NOTICES.md README.md CHANGELOG.md "$stage/"
-  cp "target/$target/release/sentinel.exe" "$DIST_DIR/sentinel-$name.exe"
-  (cd "$stage" && zip -q -r "$DIST_DIR/sentinel-$name.zip" .)
+  cp "target/$target/release/popspqc.exe" "$DIST_DIR/popspqc-$name.exe"
+  (cd "$stage" && zip -q -r "$DIST_DIR/popspqc-$name.zip" .)
   rm -rf "$stage"
 }
 
@@ -102,7 +102,7 @@ package_win "x86_64-pc-windows-gnu" "windows-x86_64"
 
 (
   cd "$DIST_DIR"
-  sha256_manifest sentinel-*.tar.gz sentinel-*.zip sentinel-linux-* sentinel-windows-*.exe > SHA256SUMS
+  sha256_manifest popspqc-*.tar.gz popspqc-*.zip popspqc-linux-* popspqc-windows-*.exe > SHA256SUMS
 )
 
 echo "==> Build complete! Artifacts in $DIST_DIR:"

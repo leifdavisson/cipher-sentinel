@@ -1,11 +1,11 @@
 cff-version: 1.2.0
-title: "Cipher Sentinel: Provable-Safe Cryptographic & Post-Quantum Cipher Inventory Scanner"
-message: "If you use Cipher Sentinel in research or security assessments, please cite this repository."
+title: "PopsPQC: Provable-Safe Cryptographic & Post-Quantum Cipher Inventory Scanner"
+message: "If you use PopsPQC in research or security assessments, please cite this repository."
 type: software
 authors:
   - alias: leifdavisson
     name: "Leif Davisson"
-repository-code: "https://github.com/leifdavisson/cipher-sentinel"
+repository-code: "https://github.com/leifdavisson/popspqc"
 license: AGPL-3.0-only
 version: "0.1.0-alpha.1"
 date-released: "2026-12-05"

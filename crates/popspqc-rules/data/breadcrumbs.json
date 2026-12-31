@@ -1,0 +1,378 @@
+{
+  "RSA-1024-KEY-OR-CERT": {
+    "severity": "CRITICAL",
+    "summary": "Measured RSA/DSA public key smaller than 2048 bits (or legacy DSA). Within reach of classical compute fleets and flagged for immediate mitigation by NSA/CISA/NIST; retire immediately.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Inspect exact key bit length and SHA-256 fingerprint before rotation so only the weak <2048-bit key is removed.",
+        "command": "ssh-keygen -lf <KEY_PATH>  # Or for X.509 cert: openssl x509 -in <CERT_PATH> -noout -text | grep -E 'Public-Key:|Subject:'",
+        "verification": "Confirms measured key length < 2048 bits and records exact fingerprint."
+      },
+      {
+        "order": 2,
+        "os": "linux/macos",
+        "action": "Generate a replacement key using >=384-bit ECDSA P-384 (OpenSSH Dec 2026 default / NIST interim standard) or FIPS 204 ML-DSA-65/87 where supported.",
+        "command": "ssh-keygen -t ecdsa -b 384 -f ~/.ssh/id_ecdsa384_rotated  # Or TLS: openssl ecparam -genkey -name secp384r1 -noout -out new_ecdsa384.key",
+        "verification": "Replacement key exists with 0600 permissions."
+      },
+      {
+        "order": 3,
+        "os": "windows",
+        "action": "On Windows (PowerShell / Windows OpenSSH): generate a replacement ECDSA P-384 SSH key or TLS certificate.",
+        "command": "ssh-keygen.exe -t ecdsa -b 384 -f $env:USERPROFILE\\.ssh\\id_ecdsa384_rotated",
+        "verification": "Get-ChildItem $env:USERPROFILE\\.ssh\\id_ecdsa384_rotated*"
+      },
+      {
+        "order": 4,
+        "os": "all",
+        "action": "Deploy the replacement key/cert first, verify connectivity, then remove ONLY the verified <2048-bit entry by exact fingerprint or host line.",
+        "command": "ssh -o PubkeyAcceptedAlgorithms=ecdsa-sha2-nistp384 -i ~/.ssh/id_ecdsa384_rotated <USER>@<HOST> whoami",
+        "verification": "Re-run `popspqc scan` and confirm zero CRITICAL RSA-1024 findings remain."
+      }
+    ]
+  },
+  "UNVERIFIED-KEY-SIZE-UNKNOWN": {
+    "severity": "INFO",
+    "summary": "Key file detected, but its exact bit size could not be measured automatically (encrypted key or malformed ASN.1/PEM). Size was NOT assumed.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Inspect the key locally using openssl or ssh-keygen with its passphrase (if encrypted) to confirm bit length >= 2048 (RSA) or >= 384 (ECC) or migrate to ECDSA-P384 / ML-DSA.",
+        "command": "openssl pkey -in <KEY_PATH> -text -noout | head -n 5  # Or: ssh-keygen -y -f <KEY_PATH> | ssh-keygen -lf -",
+        "verification": "Prints actual measured modulus/curve bit length."
+      }
+    ]
+  },
+  "STATIC-RSA-TLS12": {
+    "severity": "HIGH",
+    "summary": "Server accepts TLS 1.2 static-RSA key transport (TLS_RSA_WITH_*). Recorded traffic lacks Forward Secrecy and can be decrypted retroactively if the RSA key leaks or breaks.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "linux/macos",
+        "action": "Disable non-ephemeral kRSA cipher suites in Nginx, Apache, HAProxy, or Envoy so only TLS 1.3 and TLS 1.2 ECDHE/DHE AEAD suites remain (preferring AES-256-GCM / ChaCha20-Poly1305).",
+        "command": "# Nginx ssl_ciphers: ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256;",
+        "verification": "nginx -t && systemctl reload nginx"
+      },
+      {
+        "order": 2,
+        "os": "windows",
+        "action": "On Windows Server / IIS, disable TLS_RSA_WITH_* cipher suites via PowerShell TLS Cipher Suite cmdlets.",
+        "command": "Get-TlsCipherSuite | Where-Object { $_.Name -like 'TLS_RSA_WITH_*' } | ForEach-Object { Disable-TlsCipherSuite -Name $_.Name }",
+        "verification": "Get-TlsCipherSuite | Where-Object { $_.Name -like 'TLS_RSA_WITH_*' }"
+      },
+      {
+        "order": 3,
+        "os": "all",
+        "action": "Verify static-RSA suites are rejected using audit mode.",
+        "command": "popspqc scan --target <HOST>:<PORT> --mode audit",
+        "verification": "Zero STATIC-RSA-TLS12 findings reported."
+      }
+    ]
+  },
+  "TLS-WEAK-LEGACY-CBC": {
+    "severity": "MEDIUM",
+    "summary": "Endpoint accepted a legacy CBC-mode TLS cipher suite. While ephemeral ECDHE/DHE preserves Forward Secrecy, CBC-HMAC suites are vulnerable to padding-oracle class weaknesses (Lucky13/Zombie POODLE) and should be replaced with AEAD suites.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "linux/macos",
+        "action": "Restrict TLS 1.2 cipher list to AEAD suites only (preferring AES-256-GCM and ChaCha20-Poly1305), removing *-CBC-* entries.",
+        "command": "# Nginx / HAProxy ssl_ciphers: ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256;",
+        "verification": "popspqc scan --target <HOST>:<PORT> --mode extensive"
+      },
+      {
+        "order": 2,
+        "os": "windows",
+        "action": "Disable legacy CBC suites on Windows Server / IIS where modern TLS 1.2/1.3 clients are used.",
+        "command": "Get-TlsCipherSuite | Where-Object { $_.Name -like '*_CBC_*' } | Format-Table Name",
+        "verification": "Review and disable unneeded *_CBC_* cipher suites."
+      }
+    ]
+  },
+  "MISSING-PQC-HYBRID-KEX-TLS": {
+    "severity": "MEDIUM",
+    "summary": "Endpoint did not negotiate post-quantum key exchange (X25519MLKEM768 / SecP384r1MLKEM1024 / SecP256r1MLKEM768 / ML-KEM, RFC 10024 / FIPS 203). NIST deprecated standalone <384-bit classical curves in Dec 2026 (disallowed for new KEX after 2027-12-31) and NSA CNSA 2.0 NSS procurement rules take effect Jan 1, 2027.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "linux/macos",
+        "action": "Upgrade TLS termination stack to OpenSSL 3.5+, BoringSSL, AWS-LC, or Caddy/Cloudflare edge and prioritize ML-KEM hybrid/pure groups (with secp384r1 ahead of deprecated 256-bit fallbacks).",
+        "command": "# OpenSSL 3.5+ / Nginx: ssl_ecdh_curve X25519MLKEM768:SecP384r1MLKEM1024:MLKEM1024:SecP256r1MLKEM768:secp384r1:X25519;",
+        "verification": "openssl version"
+      },
+      {
+        "order": 2,
+        "os": "all",
+        "action": "Re-test hybrid ML-KEM key share negotiation in fast mode.",
+        "command": "popspqc scan --target <HOST>:<PORT> --mode fast",
+        "verification": "Output reports negotiated group `X25519MLKEM768`, `SecP384r1MLKEM1024`, or `MLKEM1024`."
+      }
+    ]
+  },
+  "TLS-PQC-LEVEL1-MLKEM512": {
+    "severity": "LOW",
+    "summary": "TLS 1.3 endpoint negotiated standalone MLKEM512 (NIST Quantum Security Category 1, AES-128 equivalent) instead of Category 3 (X25519MLKEM768 / SecP256r1MLKEM768 / MLKEM768) or Category 5 (SecP384r1MLKEM1024 / MLKEM1024).",
+    "steps": [
+      {
+        "order": 1,
+        "os": "linux/macos",
+        "action": "Prioritize Category 3 or Category 5 ML-KEM hybrid or pure groups ahead of MLKEM512 in TLS 1.3 group configuration.",
+        "command": "# OpenSSL 3.5+ / Nginx: ssl_ecdh_curve X25519MLKEM768:SecP384r1MLKEM1024:MLKEM1024:MLKEM768:SecP256r1MLKEM768:secp384r1;",
+        "verification": "popspqc scan --target <HOST>:<PORT> --mode fast"
+      }
+    ]
+  },
+  "TLS-ECC-SUB384-DEPRECATED-2027": {
+    "severity": "LOW",
+    "summary": "Leaf X.509 certificate uses a <384-bit elliptic curve (ECDSA-P256, ECDSA-P224, or Ed25519). Per NIST's Dec 2026 Cryptographic Algorithm Transitions and the Dec 30, 2026 NSA/CISA/NIST joint statement, <384-bit curves are deprecated immediately and disallowed for new signatures after 2027-12-31.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Configure your ACME client (Certbot, cert-manager, acme.sh) or internal PKI CA to issue ECDSA P-384 (secp384r1) certificates immediately as an interim bridge, and plan migration to FIPS 204 ML-DSA-65/87 before 2028-12-31.",
+        "command": "certbot renew --key-type ecdsa --elliptic-curve secp384r1 --dry-run",
+        "verification": "Dry-run renewal succeeds and certificate inspects as ECDSA-P384 (384 bits) or ML-DSA."
+      }
+    ]
+  },
+  "SSH-ECC-SUB384-DEPRECATED-2027": {
+    "severity": "LOW",
+    "summary": "SSH key uses a <384-bit elliptic curve (ssh-ed25519 or ecdsa-sha2-nistp256). Per NIST's Dec 2026 accelerated schedule and the Dec 30, 2026 NSA/CISA/NIST statement, <384-bit curves are deprecated now and disallowed for new signatures after 2027-12-31; OpenSSH switched its default keygen to ECDSA P-384.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "linux/macos",
+        "action": "Generate an ECDSA P-384 SSH key (or composite ssh-mldsa87-p384 where supported by OpenSSH) and authorize it alongside the existing key before retiring the <384-bit key ahead of 2027-12-31.",
+        "command": "ssh-keygen -t ecdsa -b 384 -f ~/.ssh/id_ecdsa384 && ssh-copy-id -i ~/.ssh/id_ecdsa384.pub <USER>@<HOST>",
+        "verification": "ssh -o PubkeyAcceptedAlgorithms=ecdsa-sha2-nistp384 -i ~/.ssh/id_ecdsa384 <USER>@<HOST> whoami"
+      },
+      {
+        "order": 2,
+        "os": "windows",
+        "action": "Generate an ECDSA P-384 SSH key using Windows OpenSSH.",
+        "command": "ssh-keygen.exe -t ecdsa -b 384 -f $env:USERPROFILE\\.ssh\\id_ecdsa384",
+        "verification": "Get-ChildItem $env:USERPROFILE\\.ssh\\id_ecdsa384*"
+      }
+    ]
+  },
+  "LOCAL-ECC-SUB384-DEPRECATED-2027": {
+    "severity": "LOW",
+    "summary": "Local private key on disk uses a <384-bit elliptic curve (P-256, P-224, Ed25519, or X25519). NIST deprecated <384-bit curves in Dec 2026 and disallows new signatures and key establishment after 2027-12-31.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Generate a replacement ECDSA P-384 (interim) or FIPS 204 ML-DSA-65/87 (OpenSSL 3.5+) private key and rotate the consuming service before 2027-12-31.",
+        "command": "openssl ecparam -genkey -name secp384r1 -noout -out replacement_ecdsa384.key  # Or OpenSSL 3.5+ PQC: openssl genpkey -algorithm ML-DSA-87 -out replacement_mldsa87.key",
+        "verification": "openssl pkey -in replacement_ecdsa384.key -check -noout"
+      }
+    ]
+  },
+  "RSA-CERT-ECDSA-MIGRATION": {
+    "severity": "LOW",
+    "summary": "RSA>=2048 X.509 signing certificate in use. Under NIST's Dec 2026 accelerated schedule, RSA>=2048 is deprecated after 2028-12-31 and disallowed after 2032-12-31; migrate to ECDSA P-384 (interim) or FIPS 204 ML-DSA-65/87.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Configure your ACME client (Certbot, cert-manager, acme.sh) or PKI CA profile to request ECDSA P-384 (secp384r1) keys on the next scheduled renewal window (avoiding deprecated P-256), and plan ML-DSA-65/87 rollout.",
+        "command": "certbot renew --key-type ecdsa --elliptic-curve secp384r1 --dry-run",
+        "verification": "Dry-run renewal succeeds without errors."
+      }
+    ]
+  },
+  "SSH-RSA-KEY-ED25519-MIGRATION": {
+    "severity": "LOW",
+    "summary": "RSA>=2048 SSH key in use. Under NIST's Dec 2026 accelerated schedule (RSA deprecated 2028-12-31) and OpenSSH's Dec 2026 default change, migrate RSA SSH keys to ECDSA P-384 (ecdsa-sha2-nistp384) or composite ML-DSA (ssh-mldsa87-p384).",
+    "steps": [
+      {
+        "order": 1,
+        "os": "linux/macos",
+        "action": "Generate an ECDSA P-384 SSH key pair (or ssh-mldsa87-p384 on PQC-enabled OpenSSH) and authorize it alongside the existing RSA key before retiring the RSA key.",
+        "command": "ssh-keygen -t ecdsa -b 384 -f ~/.ssh/id_ecdsa384 && ssh-copy-id -i ~/.ssh/id_ecdsa384.pub <USER>@<HOST>",
+        "verification": "ssh -o PubkeyAcceptedAlgorithms=ecdsa-sha2-nistp384 -i ~/.ssh/id_ecdsa384 <USER>@<HOST> whoami"
+      },
+      {
+        "order": 2,
+        "os": "windows",
+        "action": "Generate an ECDSA P-384 SSH key using Windows OpenSSH.",
+        "command": "ssh-keygen.exe -t ecdsa -b 384 -f $env:USERPROFILE\\.ssh\\id_ecdsa384",
+        "verification": "Get-ChildItem $env:USERPROFILE\\.ssh\\id_ecdsa384*"
+      }
+    ]
+  },
+  "LOCAL-RSA-PRIVATE-KEY-MIGRATION": {
+    "severity": "LOW",
+    "summary": "RSA>=2048 PKCS#1/PKCS#8 PEM private key on disk. Plan a key-pair migration to ECDSA P-384 (interim) or FIPS 204 ML-DSA-65/87 ahead of NIST's accelerated 2028-12-31 RSA deprecation deadline.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Generate a replacement ECDSA P-384 or ML-DSA-87 private key alongside the existing PEM key and update the consuming service configuration during a planned maintenance window.",
+        "command": "openssl ecparam -genkey -name secp384r1 -noout -out replacement_ecdsa384.key  # Or OpenSSL 3.5+ PQC: openssl genpkey -algorithm ML-DSA-87 -out replacement_mldsa87.key",
+        "verification": "openssl pkey -in replacement_ecdsa384.key -check -noout"
+      }
+    ]
+  },
+  "SSH-KNOWN-HOSTS-RSA-ENTRY": {
+    "severity": "INFO",
+    "summary": "Cached RSA>=2048 server host key in SSH known_hosts. Once the remote SSH server offers ecdsa-sha2-nistp384 or composite ssh-mldsa87-p384, refresh the cached host key entry.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Scan the remote host for an ECDSA P-384 host key before removing the old cached RSA known_hosts line.",
+        "command": "ssh-keyscan -t ecdsa <HOST>",
+        "verification": "Outputs `<HOST> ecdsa-sha2-nistp384 ...` if the server supports ECDSA P-384."
+      }
+    ]
+  },
+  "SSH-LEGACY-RSA-OR-MISSING-MLKEM": {
+    "severity": "MEDIUM",
+    "summary": "SSH server relies on legacy ssh-rsa or lacks OpenSSH hybrid post-quantum KEX (mlkem768x25519-sha256) or modern >=384-bit / composite host keys.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "linux/macos",
+        "action": "Upgrade to OpenSSH 10+ and configure sshd_config with mlkem768x25519-sha256 KEX and ECDSA P-384 (or composite ssh-mldsa87-p384) host keys while disabling legacy ssh-rsa.",
+        "command": "# /etc/ssh/sshd_config:\nKexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,ecdh-sha2-nistp384\nHostKey /etc/ssh/ssh_host_ecdsa_key  # Ensure 384-bit P-384 (or ssh-mldsa87-p384)",
+        "verification": "sshd -t && systemctl reload sshd"
+      },
+      {
+        "order": 2,
+        "os": "windows",
+        "action": "Update Windows OpenSSH (`C:\\ProgramData\\ssh\\sshd_config`) to prefer ECDSA P-384 host keys and modern post-quantum KexAlgorithms.",
+        "command": "Restart-Service sshd",
+        "verification": "popspqc scan --target <HOST>:22 --mode audit"
+      }
+    ]
+  },
+  "TLS-DEPRECATED-PROTOCOL-OR-BROKEN-CIPHER": {
+    "severity": "CRITICAL",
+    "summary": "TLS endpoint accepted a broken cipher (NULL, EXPORT, RC4, 3DES) or deprecated protocol (SSL 3.0, TLS 1.0, TLS 1.1).",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Restrict minimum TLS protocol version to TLS 1.2 (preferring TLS 1.3 with AES-256-GCM / ChaCha20-Poly1305) and remove 3DES, RC4, NULL, and EXPORT ciphers.",
+        "command": "# Nginx: ssl_protocols TLSv1.2 TLSv1.3;",
+        "verification": "popspqc scan --target <HOST>:<PORT> --mode extensive"
+      }
+    ]
+  },
+  "SSH-DEPRECATED-DSA-OR-SHA1-KEX": {
+    "severity": "CRITICAL",
+    "summary": "SSH server offered deprecated ssh-dss (DSA — flagged for immediate mitigation in the Dec 30, 2026 NSA/CISA/NIST statement) or SHA-1 key-exchange groups (diffie-hellman-group1-sha1 / group14-sha1 / group-exchange-sha1).",
+    "steps": [
+      {
+        "order": 1,
+        "os": "linux/macos",
+        "action": "Remove ssh-dss and *-sha1 KexAlgorithms in OpenSSH sshd_config immediately.",
+        "command": "# OpenSSH /etc/ssh/sshd_config:\nKexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,ecdh-sha2-nistp384\nHostKeyAlgorithms ecdsa-sha2-nistp384,rsa-sha2-512,rsa-sha2-256",
+        "verification": "sshd -t && systemctl reload sshd"
+      },
+      {
+        "order": 2,
+        "os": "network-os",
+        "action": "On Juniper Junos, Arista EOS, or MikroTik RouterOS appliances, remove DSA/SHA-1 and restrict management SSH KEX and host-key algorithms to >=384-bit / SHA-2.",
+        "command": "# Junos: set system services ssh key-exchange ecdh-sha2-nistp384 && set system services ssh hostkey-algorithm ecdsa-sha2-nistp384\n# Arista EOS: management ssh -> key-exchange ecdh-sha2-nistp384\n# RouterOS: /ip ssh set strong-crypto=yes",
+        "verification": "popspqc scan --target ssh://<HOST>:22 --mode audit"
+      }
+    ]
+  },
+  "CERT-WEAK-SHA1-SIGNATURE": {
+    "severity": "HIGH",
+    "summary": "Leaf or intermediate X.509 certificate is signed with broken SHA-1 (chosen-prefix collision feasible).",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Re-issue the certificate signed with SHA-384/SHA-256 (ECDSA P-384 or RSA-PSS) or FIPS 204 ML-DSA-65/87 from your CA.",
+        "command": "openssl x509 -in <CERT_PATH> -noout -text | grep 'Signature Algorithm'",
+        "verification": "Confirm signatureAlgorithm uses sha384, sha256, or ML-DSA."
+      }
+    ]
+  },
+  "CA-TRUST-WEAK-RSA-1024": {
+    "severity": "MEDIUM",
+    "summary": "Certificate Authority (CA:TRUE) certificate uses an RSA/DSA public key smaller than 2048 bits.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Audit whether any active service still chains to this legacy <2048-bit CA trust anchor, and distrust or replace it via your OS / enterprise PKI trust store.",
+        "command": "openssl x509 -in <CERT_PATH> -noout -subject -issuer -fingerprint -sha256",
+        "verification": "Confirm legacy <2048-bit CA anchor is distrusted or replaced."
+      }
+    ]
+  },
+  "CERT-EXPIRED": {
+    "severity": "HIGH",
+    "summary": "X.509 certificate validity period has expired (notValidAfter is in the past).",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Renew and reload the expired TLS certificate via your ACME client or enterprise PKI.",
+        "command": "certbot renew && systemctl reload nginx  # Or inspect: openssl x509 -in <CERT_PATH> -noout -dates",
+        "verification": "popspqc scan --target <HOST>:<PORT> --mode fast"
+      }
+    ]
+  },
+  "CERT-NOT-YET-VALID": {
+    "severity": "HIGH",
+    "summary": "X.509 certificate notValidBefore timestamp is in the future (clock skew or premature deployment).",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Verify NTP clock synchronization on both host and target endpoint and inspect certificate validity window.",
+        "command": "timedatectl status",
+        "verification": "Confirm system UTC clock matches NTP and falls within certificate validity dates."
+      }
+    ]
+  },
+  "CERT-EXPIRING-SOON": {
+    "severity": "LOW",
+    "summary": "Leaf X.509 certificate expires within 30 days. Verify automated ACME/PKI renewal before expiration.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Confirm scheduled ACME renewal timer or enterprise PKI rotation is active and succeeds on dry-run.",
+        "command": "certbot renew --dry-run  # Or inspect dates: openssl x509 -in <CERT_PATH> -noout -dates",
+        "verification": "Renewed certificate extends notValidAfter > 30 days out."
+      }
+    ]
+  },
+  "CERT-HOSTNAME-MISMATCH": {
+    "severity": "HIGH",
+    "summary": "Leaf X.509 certificate SubjectAltName (SAN) / Common Name does not match the scanned target hostname.",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Issue or configure a TLS certificate whose dNSName SAN extension includes the target hostname (and verify virtual-host SNI routing).",
+        "command": "openssl s_client -connect <HOST>:<PORT> -servername <HOST> </dev/null 2>/dev/null | openssl x509 -noout -ext subjectAltName -subject",
+        "verification": "popspqc scan --target <HOST>:<PORT> --mode fast"
+      }
+    ]
+  },
+  "TLS-WEAK-FFDHE-PARAMS": {
+    "severity": "HIGH",
+    "summary": "TLS 1.2 endpoint negotiated ephemeral finite-field Diffie-Hellman (FFDHE) with a prime modulus smaller than 2048 bits (Logjam / CVE-2015-4000 class; deprecated Diffie-Hellman groups are flagged for immediate mitigation in the Dec 30, 2026 NSA/CISA/NIST statement).",
+    "steps": [
+      {
+        "order": 1,
+        "os": "all",
+        "action": "Disable legacy FFDHE / IKE groups 22-24 immediately; prefer TLS 1.3 ML-KEM hybrid KEX (X25519MLKEM768 / SecP384r1MLKEM1024) or ECDHE P-384, or configure >= 3072-bit RFC 7919 FFDHE parameters if legacy DHE is strictly required.",
+        "command": "openssl dhparam -out /etc/ssl/dhparam3072.pem 3072",
+        "verification": "popspqc scan --target <HOST>:<PORT> --mode extensive"
+      }
+    ]
+  }
+}

@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Cipher Sentinel Contributors
+# Copyright (C) 2026 PopsPQC Contributors
 # SPDX-License-Identifier: AGPL-3.0-only
 
 name: Release CLI Binaries
@@ -22,33 +22,33 @@ jobs:
         include:
           - target: x86_64-unknown-linux-musl
             os: ubuntu-latest
-            archive: sentinel-linux-x86_64.tar.gz
-            bin: sentinel
+            archive: popspqc-linux-x86_64.tar.gz
+            bin: popspqc
             native_exec: true
           - target: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
-            archive: sentinel-linux-aarch64.tar.gz
-            bin: sentinel
+            archive: popspqc-linux-aarch64.tar.gz
+            bin: popspqc
             native_exec: true
           - target: x86_64-pc-windows-msvc
             os: windows-latest
-            archive: sentinel-windows-x86_64.zip
-            bin: sentinel.exe
+            archive: popspqc-windows-x86_64.zip
+            bin: popspqc.exe
             native_exec: true
           - target: aarch64-pc-windows-msvc
             os: windows-latest
-            archive: sentinel-windows-aarch64.zip
-            bin: sentinel.exe
+            archive: popspqc-windows-aarch64.zip
+            bin: popspqc.exe
             native_exec: false
           - target: x86_64-apple-darwin
             os: macos-latest
-            archive: sentinel-macos-x86_64.tar.gz
-            bin: sentinel
+            archive: popspqc-macos-x86_64.tar.gz
+            bin: popspqc
             native_exec: false
           - target: aarch64-apple-darwin
             os: macos-latest
-            archive: sentinel-macos-aarch64.tar.gz
-            bin: sentinel
+            archive: popspqc-macos-aarch64.tar.gz
+            bin: popspqc
             native_exec: true
     runs-on: ${{ matrix.os }}
     steps:
@@ -60,7 +60,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Compile release binary
-        run: cargo build --release --target ${{ matrix.target }} -p sentinel-cli --bin sentinel
+        run: cargo build --release --target ${{ matrix.target }} -p popspqc-cli --bin popspqc
       - name: Package & verify archive + smoke-test (Unix)
         if: runner.os != 'Windows'
         run: |
@@ -81,7 +81,7 @@ jobs:
             chmod +x "verify_unpack/${{ matrix.bin }}"
             GOT_VER=$("./verify_unpack/${{ matrix.bin }}" --version | tr -d '\r')
             echo "Native smoke-test (${{ matrix.target }}): ${GOT_VER}"
-            test "${GOT_VER}" = "sentinel ${CARGO_VER}"
+            test "${GOT_VER}" = "popspqc ${CARGO_VER}"
             "./verify_unpack/${{ matrix.bin }}" rules-validate
             "./verify_unpack/${{ matrix.bin }}" --license >/dev/null
           else
@@ -110,8 +110,8 @@ jobs:
           if ("${{ matrix.native_exec }}" -eq "true") {
             $gotVer = (& ".\verify_unpack\${{ matrix.bin }}" --version).Trim()
             Write-Host "Native smoke-test (${{ matrix.target }}): $gotVer"
-            if ($gotVer -ne "sentinel $cargoVer") {
-              throw "Version mismatch: expected 'sentinel $cargoVer', got '$gotVer'"
+            if ($gotVer -ne "popspqc $cargoVer") {
+              throw "Version mismatch: expected 'popspqc $cargoVer', got '$gotVer'"
             }
             & ".\verify_unpack\${{ matrix.bin }}" rules-validate
             if ($LASTEXITCODE -ne 0) { throw "rules-validate failed on Windows x86_64" }
@@ -158,12 +158,12 @@ jobs:
           fi
 
           EXPECTED_ARCHIVES=(
-            "sentinel-linux-x86_64.tar.gz"
-            "sentinel-linux-aarch64.tar.gz"
-            "sentinel-windows-x86_64.zip"
-            "sentinel-windows-aarch64.zip"
-            "sentinel-macos-x86_64.tar.gz"
-            "sentinel-macos-aarch64.tar.gz"
+            "popspqc-linux-x86_64.tar.gz"
+            "popspqc-linux-aarch64.tar.gz"
+            "popspqc-windows-x86_64.zip"
+            "popspqc-windows-aarch64.zip"
+            "popspqc-macos-x86_64.tar.gz"
+            "popspqc-macos-aarch64.tar.gz"
           )
           for a in "${EXPECTED_ARCHIVES[@]}"; do
             test -s "release_assets/${a}"
@@ -210,7 +210,7 @@ jobs:
           is_draft = not is_tag_release
           is_prerelease = "-" in ver
           rel_title = (
-              f"Cipher Sentinel v{ver}"
+              f"PopsPQC v{ver}"
               if is_tag_release
               else f"v{ver} (Draft Release Candidate — Pre-Tag Verification)"
           )

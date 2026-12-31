@@ -1,0 +1,293 @@
+{
+  "mappings": [
+    {
+      "finding_id": "RSA-1024-KEY-OR-CERT",
+      "frameworks": [
+        {
+          "framework": "NIST SP 800-131A Rev. 2 / Rev. 3 & Dec 2026 Transitions",
+          "status": "DISALLOWED",
+          "deadline": "2013-12-31",
+          "citation": "SP 800-131A §3 / Table 1 (RSA/DSA < 2048 bits disallowed; USG Dec 30, 2026 statement requires immediate DSA mitigation)"
+        },
+        {
+          "framework": "CA/Browser Forum Baseline Requirements",
+          "status": "PROHIBITED",
+          "deadline": "2014-01-01",
+          "citation": "BR §6.1.5"
+        }
+      ]
+    },
+    {
+      "finding_id": "STATIC-RSA-TLS12",
+      "frameworks": [
+        {
+          "framework": "NIST SP 800-52 Rev. 2",
+          "status": "DISALLOWED",
+          "deadline": "2024-01-01",
+          "citation": "SP 800-52r2 §3.3.1 (Ephemeral key exchange mandatory; static RSA prohibited)"
+        },
+        {
+          "framework": "EU NIS2 Directive",
+          "status": "POLICY_GAP_FORWARD_SECRECY",
+          "deadline": "2024-10-17",
+          "citation": "Article 21(2)(h) requires risk-appropriate cryptography policies; static RSA lacks forward secrecy"
+        }
+      ]
+    },
+    {
+      "finding_id": "TLS-WEAK-LEGACY-CBC",
+      "frameworks": [
+        {
+          "framework": "NIST SP 800-52 Rev. 2",
+          "status": "DEPRECATED_PREFER_AEAD",
+          "deadline": "2026-12-31",
+          "citation": "SP 800-52r2 §3.3.1.1 (Prefer AEAD suites AES-256-GCM / ChaCha20-Poly1305 / AES-128-GCM over legacy CBC-HMAC)"
+        }
+      ]
+    },
+    {
+      "finding_id": "MISSING-PQC-HYBRID-KEX-TLS",
+      "frameworks": [
+        {
+          "framework": "NIST Cryptographic Algorithm Transitions (Dec 2026)",
+          "status": "MIGRATION_REQUIRED",
+          "deadline": "2027-12-31",
+          "citation": "NIST Dec 2026 Accelerated Schedule (Curves < 384 bits disallowed for new KEX after 2027-12-31; RSA & >=384-bit curves deprecated 2028-12-31, disallowed 2032-12-31)"
+        },
+        {
+          "framework": "NSA CNSA 2.0 (CNSSP 15 — Networking)",
+          "status": "PROCUREMENT_GATE_ACTIVE",
+          "deadline": "2027-01-01",
+          "citation": "CNSA 2.0 / CNSSP 15 (Jan 1, 2027 NSS new-acquisition PQC support gate; legacy phase-out 2030-12-31; full mandate 2031-12-31; NSS requires ML-KEM-1024)"
+        }
+      ]
+    },
+    {
+      "finding_id": "TLS-PQC-LEVEL1-MLKEM512",
+      "frameworks": [
+        {
+          "framework": "NIST FIPS 203 / SP 800-227",
+          "status": "BELOW_RECOMMENDED_LEVEL3",
+          "deadline": "2028-12-31",
+          "citation": "FIPS 203 Table 2, SP 800-227 & RFC 10024 (Prefer ML-KEM-768 Category 3 or ML-KEM-1024 Category 5 over Category 1 ML-KEM-512 for general TLS)"
+        },
+        {
+          "framework": "NSA CNSA 2.0 (CNSSP 15 — Networking)",
+          "status": "BELOW_CNSA2_LEVEL5",
+          "deadline": "2027-01-01",
+          "citation": "CNSA 2.0 requires ML-KEM-1024 (Category 5); ML-KEM-512 (Category 1) does not satisfy Jan 1, 2027 NSS procurement requirements"
+        }
+      ]
+    },
+    {
+      "finding_id": "TLS-ECC-SUB384-DEPRECATED-2027",
+      "frameworks": [
+        {
+          "framework": "NIST Cryptographic Algorithm Transitions (Dec 2026)",
+          "status": "DEPRECATED_DISALLOWED_2027",
+          "deadline": "2027-12-31",
+          "citation": "NIST Dec 2026 Accelerated Schedule (Elliptic curves < 384 bits including P-256, Ed25519, and P-224 deprecated Dec 2026; disallowed for new signatures after 2027-12-31)"
+        },
+        {
+          "framework": "USG Follow-Up Joint Statement (ONCD/NSA/CISA/NIST/ODNI)",
+          "status": "ACCELERATED_TRANSITION",
+          "deadline": "2027-12-31",
+          "citation": "Dec 30, 2026 Joint Statement (Rapid transition off prime-field curves other than P-384/P-521 toward PQC ML-DSA)"
+        }
+      ]
+    },
+    {
+      "finding_id": "SSH-ECC-SUB384-DEPRECATED-2027",
+      "frameworks": [
+        {
+          "framework": "NIST Cryptographic Algorithm Transitions (Dec 2026)",
+          "status": "DEPRECATED_DISALLOWED_2027",
+          "deadline": "2027-12-31",
+          "citation": "NIST Dec 2026 Accelerated Schedule (Ed25519 and ECDSA-P256 deprecated Dec 2026; disallowed for new signatures after 2027-12-31; OpenSSH switched default keygen to ECDSA-P384)"
+        },
+        {
+          "framework": "USG Follow-Up Joint Statement (ONCD/NSA/CISA/NIST/ODNI)",
+          "status": "ACCELERATED_TRANSITION",
+          "deadline": "2027-12-31",
+          "citation": "Dec 30, 2026 Joint Statement (Accelerate off Ed25519 / P-256 toward ECDSA-P384 interim or composite ML-DSA)"
+        }
+      ]
+    },
+    {
+      "finding_id": "LOCAL-ECC-SUB384-DEPRECATED-2027",
+      "frameworks": [
+        {
+          "framework": "NIST Cryptographic Algorithm Transitions (Dec 2026)",
+          "status": "DEPRECATED_DISALLOWED_2027",
+          "deadline": "2027-12-31",
+          "citation": "NIST Dec 2026 Accelerated Schedule (Local keys on < 384-bit curves including P-256, Ed25519, X25519 deprecated Dec 2026; disallowed for new use after 2027-12-31)"
+        }
+      ]
+    },
+    {
+      "finding_id": "RSA-CERT-ECDSA-MIGRATION",
+      "frameworks": [
+        {
+          "framework": "NIST Cryptographic Algorithm Transitions (Dec 2026)",
+          "status": "DEPRECATED_2028",
+          "deadline": "2028-12-31",
+          "citation": "NIST Dec 2026 Accelerated Schedule (RSA >= 2048 deprecated after 2028-12-31, disallowed after 2032-12-31; move toward ECDSA-P384 interim and FIPS 204 ML-DSA-65/87)"
+        }
+      ]
+    },
+    {
+      "finding_id": "SSH-RSA-KEY-ED25519-MIGRATION",
+      "frameworks": [
+        {
+          "framework": "NIST Dec 2026 Transitions / OpenSSH 2026-12 Baseline",
+          "status": "DEPRECATED_2028",
+          "deadline": "2028-12-31",
+          "citation": "NIST Dec 2026 Accelerated Schedule (RSA deprecated 2028-12-31, disallowed 2032-12-31) & OpenSSH Dec 2026 default (ecdsa-sha2-nistp384 / composite ssh-mldsa87-p384)"
+        }
+      ]
+    },
+    {
+      "finding_id": "LOCAL-RSA-PRIVATE-KEY-MIGRATION",
+      "frameworks": [
+        {
+          "framework": "NIST Cryptographic Algorithm Transitions (Dec 2026)",
+          "status": "DEPRECATED_2028",
+          "deadline": "2028-12-31",
+          "citation": "NIST Dec 2026 Accelerated Schedule (Transition local PKCS#1/PKCS#8 RSA private keys toward ECDSA-P384 interim or FIPS 204 ML-DSA-65/87 ahead of 2028-12-31 deprecation)"
+        }
+      ]
+    },
+    {
+      "finding_id": "SSH-KNOWN-HOSTS-RSA-ENTRY",
+      "frameworks": [
+        {
+          "framework": "OpenSSH Client Hygiene (2027 Baseline)",
+          "status": "INFORMATIONAL",
+          "deadline": "2028-12-31",
+          "citation": "Refresh cached RSA host keys in known_hosts to ecdsa-sha2-nistp384 or composite ssh-mldsa87-p384 where supported by peer"
+        }
+      ]
+    },
+    {
+      "finding_id": "SSH-LEGACY-RSA-OR-MISSING-MLKEM",
+      "frameworks": [
+        {
+          "framework": "NIST Dec 2026 Transitions / OpenSSH 10+ & 2026-12 Baseline",
+          "status": "MIGRATION_RECOMMENDED",
+          "deadline": "2027-12-31",
+          "citation": "Enable mlkem768x25519-sha256 KEX and migrate legacy ssh-rsa host keys to ecdsa-sha2-nistp384 or composite ssh-mldsa87-p384"
+        }
+      ]
+    },
+    {
+      "finding_id": "SSH-DEPRECATED-DSA-OR-SHA1-KEX",
+      "frameworks": [
+        {
+          "framework": "USG Dec 30, 2026 Joint Statement (NSA/CISA/NIST) & RFC 9142",
+          "status": "IMMEDIATE_MITIGATION_DISALLOWED",
+          "deadline": "IMMEDIATE",
+          "citation": "USG Dec 30, 2026 Follow-Up Joint Statement flags DSA for immediate mitigation; RFC 9142 & OpenSSH 9.8+ prohibit ssh-dss and diffie-hellman-group*-sha1"
+        }
+      ]
+    },
+    {
+      "finding_id": "CERT-WEAK-SHA1-SIGNATURE",
+      "frameworks": [
+        {
+          "framework": "NIST SP 800-131A Rev. 2 / Rev. 3 (Draft) / CA/B Forum BR",
+          "status": "DISALLOWED",
+          "deadline": "2016-01-01",
+          "citation": "SHA-1 digital signatures disallowed on X.509 subscriber and intermediate CA certificates"
+        }
+      ]
+    },
+    {
+      "finding_id": "CERT-EXPIRED",
+      "frameworks": [
+        {
+          "framework": "RFC 5280 §4.1.2.5 / PCI DSS 4.0",
+          "status": "EXPIRED_OUTSIDE_VALIDITY",
+          "deadline": "IMMEDIATE",
+          "citation": "RFC 5280 §6.1.3 (Certificates outside validity period MUST be rejected)"
+        }
+      ]
+    },
+    {
+      "finding_id": "TLS-WEAK-FFDHE-PARAMS",
+      "frameworks": [
+        {
+          "framework": "USG Dec 30, 2026 Joint Statement (NSA/CISA/NIST) & NIST SP 800-52 Rev. 2",
+          "status": "IMMEDIATE_MITIGATION_DISALLOWED",
+          "deadline": "IMMEDIATE",
+          "citation": "USG Dec 30, 2026 Statement flags deprecated Diffie-Hellman groups for immediate mitigation; SP 800-52r2 §3.3.2 & RFC 7919 disallow FFDHE primes < 2048 bits (Logjam CVE-2015-4000)"
+        }
+      ]
+    },
+    {
+      "finding_id": "TLS-DEPRECATED-PROTOCOL-OR-BROKEN-CIPHER",
+      "frameworks": [
+        {
+          "framework": "NIST SP 800-52 Rev. 2 / RFC 8996",
+          "status": "DISALLOWED",
+          "deadline": "2021-03-01",
+          "citation": "RFC 8996 & SP 800-52r2 §3.1 (SSL 3.0, TLS 1.0, TLS 1.1, RC4, 3DES, NULL, and EXPORT ciphers prohibited)"
+        }
+      ]
+    },
+    {
+      "finding_id": "UNVERIFIED-KEY-SIZE-UNKNOWN",
+      "frameworks": [
+        {
+          "framework": "NIST SP 800-57 Part 1 Rev. 5",
+          "status": "INVENTORY_VERIFICATION_REQUIRED",
+          "deadline": "ONGOING",
+          "citation": "SP 800-57 Pt.1 §5.6 (Verify encrypted or opaque key material meets >= 112/128-bit security strength and check for deprecated <384-bit curves)"
+        }
+      ]
+    },
+    {
+      "finding_id": "CA-TRUST-WEAK-RSA-1024",
+      "frameworks": [
+        {
+          "framework": "NIST SP 800-131A Rev. 2 / Rev. 3 (Draft) / CA/B Forum BR",
+          "status": "DISALLOWED",
+          "deadline": "2014-01-01",
+          "citation": "CA/B Forum BR §6.1.5 (Root and Subordinate CA RSA keys < 2048 bits prohibited)"
+        }
+      ]
+    },
+    {
+      "finding_id": "CERT-NOT-YET-VALID",
+      "frameworks": [
+        {
+          "framework": "RFC 5280 §4.1.2.5",
+          "status": "NOT_YET_VALID",
+          "deadline": "IMMEDIATE",
+          "citation": "RFC 5280 §6.1.3 (Certificates prior to notBefore validity timestamp MUST NOT be trusted)"
+        }
+      ]
+    },
+    {
+      "finding_id": "CERT-EXPIRING-SOON",
+      "frameworks": [
+        {
+          "framework": "PCI DSS 4.0 / CA/B Forum Operational Hygiene",
+          "status": "RENEWAL_DUE",
+          "deadline": "30_DAYS",
+          "citation": "PCI DSS 4.0 Req 4.2.1 (Maintain uninterrupted valid TLS certificates across active endpoints)"
+        }
+      ]
+    },
+    {
+      "finding_id": "CERT-HOSTNAME-MISMATCH",
+      "frameworks": [
+        {
+          "framework": "RFC 6125 / CA/B Forum BR §7.1.4.2",
+          "status": "IDENTITY_MISMATCH",
+          "deadline": "IMMEDIATE",
+          "citation": "RFC 6125 §6 (Presented dNSName SubjectAltName MUST match target reference identifier)"
+        }
+      ]
+    }
+  ]
+}

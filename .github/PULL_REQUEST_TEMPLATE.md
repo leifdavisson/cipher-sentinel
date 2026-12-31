@@ -4,4 +4,4 @@
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes (zero `std::net` bypasses).
 - [ ] `cargo test --workspace` passes.
 - [ ] `cargo deny check licenses bans sources` passes.
-- [ ] `cargo kani -p sentinel-verified` passes for any changes touching safety invariants.
+- [ ] `cargo kani -p popspqc-verified` passes for any changes touching safety invariants.

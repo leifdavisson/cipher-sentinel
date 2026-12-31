@@ -1,0 +1,29 @@
+# Copyright (C) 2026 PopsPQC Contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+[package]
+name = "popspqc-output"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "CycloneDX 1.6 CBOM, OASIS SARIF 2.1.0, JSON, and cross-platform terminal writers"
+
+[lints]
+workspace = true
+
+[dependencies]
+popspqc-core.workspace = true
+popspqc-rules.workspace = true
+popspqc-scanner.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+popspqc-testgen.workspace = true
+
+[[bench]]
+name = "cbom_bench"
+harness = false

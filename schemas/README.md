@@ -1,6 +1,6 @@
 # Pinned Validation Schemas (`schemas/`)
 
-Pinned official JSON Schemas used by CI and integration tests to validate `cipher-sentinel` exports offline without network drift:
+Pinned official JSON Schemas used by CI and integration tests to validate `popspqc` exports offline without network drift:
 
 | File | Standard | Upstream Source | License | SHA-256 |
 |------|----------|-----------------|---------|---------|

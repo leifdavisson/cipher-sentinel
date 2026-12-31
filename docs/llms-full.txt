@@ -1,12 +1,12 @@
-# Cipher Sentinel (`sentinel`) — Full Technical Reference (`llms-full.txt`)
+# PopsPQC (`popspqc`) — Full Technical Reference (`llms-full.txt`)
 
-> License: GNU AGPLv3 (`AGPL-3.0-only`, `https://www.gnu.org/licenses/agpl-3.0.html`) | Repository: `https://github.com/leifdavisson/cipher-sentinel` | Homepage: `https://leifdavisson.github.io/cipher-sentinel/` | Sponsor: `https://ko-fi.com/leifdavisson`
+> License: GNU AGPLv3 (`AGPL-3.0-only`, `https://www.gnu.org/licenses/agpl-3.0.html`) | Repository: `https://github.com/leifdavisson/popspqc` | Homepage: `https://leifdavisson.github.io/popspqc/` | Sponsor: `https://ko-fi.com/leifdavisson`
 
 ## 1. Architecture & Safety Guarantees
 
 - **Pure-Rust Single Binary (`Rust 1.89+` MSRV)**: Uses `RustCrypto` (`ml-kem`, `p256`, `p384`, `aes-gcm`, `chacha20poly1305`, `hkdf`, `sha2`, `zeroize`), `x25519-dalek`, and `x509-parser`. Zero OpenSSL, C toolchains, or container runtimes required at execution time.
-- **Formally Verified Core (`crates/sentinel-verified`)**: `#![no_std]` Sans-I/O protocol framers, CIDR subnet expanders, sliding-window rate limiters, SSRF/private-IP guards, and linear capability permits (`SafeSocketAddr`, `ConnectionPermit`, `ProbeSlot`) verified across 14 Kani CBMC proof harnesses.
-- **Compile-Time Capability Isolation**: `clippy.toml` forbids `TcpListener`, `UdpSocket`, `std::process::Command`, and raw `TcpStream` outside `sentinel-scanner::net_shell`.
+- **Formally Verified Core (`crates/popspqc-verified`)**: `#![no_std]` Sans-I/O protocol framers, CIDR subnet expanders, sliding-window rate limiters, SSRF/private-IP guards, and linear capability permits (`SafeSocketAddr`, `ConnectionPermit`, `ProbeSlot`) verified across 14 Kani CBMC proof harnesses.
+- **Compile-Time Capability Isolation**: `clippy.toml` forbids `TcpListener`, `UdpSocket`, `std::process::Command`, and raw `TcpStream` outside `popspqc-scanner::net_shell`.
 - **Kernel Sandboxing on `--local`**: Linux Landlock LSM ABI v4+ blocks all TCP/UDP network sockets when running local-only PEM/DER/OpenSSH key scans.
 
 ## 2. Bounded Network Scan Modes

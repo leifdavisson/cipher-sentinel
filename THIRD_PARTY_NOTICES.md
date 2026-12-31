@@ -1,6 +1,6 @@
 # Third-Party Notices, Credits & Project Attributions
 
-`cipher-sentinel` is distributed as a combined work under **[GNU AGPLv3 (`AGPL-3.0-only`)](https://www.gnu.org/licenses/agpl-3.0.html)**. It stands on the shoulders of the open-source Rust, cryptography, and formal-methods ecosystems. Below are direct attributions and links to the official repositories, documentation, and homepages of the projects we build upon.
+`popspqc` is distributed as a combined work under **[GNU AGPLv3 (`AGPL-3.0-only`)](https://www.gnu.org/licenses/agpl-3.0.html)**. It stands on the shoulders of the open-source Rust, cryptography, and formal-methods ecosystems. Below are direct attributions and links to the official repositories, documentation, and homepages of the projects we build upon.
 
 ---
 
@@ -38,9 +38,9 @@
 
 ## 3. Formal Verification, Policy & Cross-Compilation Tooling
 
-| Project | Role in Cipher Sentinel | Official Repository | Documentation / Homepage |
+| Project | Role in PopsPQC | Official Repository | Documentation / Homepage |
 |---------|-------------------------|---------------------|--------------------------|
-| **[Kani Rust Verifier](https://github.com/model-checking/kani)** | Bit-precise bounded model checking of `sentinel-verified` | [model-checking/kani](https://github.com/model-checking/kani) | [model-checking.github.io/kani](https://model-checking.github.io/kani/) |
+| **[Kani Rust Verifier](https://github.com/model-checking/kani)** | Bit-precise bounded model checking of `popspqc-verified` | [model-checking/kani](https://github.com/model-checking/kani) | [model-checking.github.io/kani](https://model-checking.github.io/kani/) |
 | **[CBMC](https://github.com/diffblue/cbmc)** & **[CaDiCaL](https://github.com/arminbiere/cadical)** | Underlying C Bounded Model Checker & SAT solver driving Kani | [diffblue/cbmc](https://github.com/diffblue/cbmc), [arminbiere/cadical](https://github.com/arminbiere/cadical) | [cprover.org/cbmc](https://www.cprover.org/cbmc/) |
 | **[cargo-deny](https://github.com/EmbarkStudios/cargo-deny)** | Enforces `AGPL-3.0-only` license compatibility and bans HTTP crates | [EmbarkStudios/cargo-deny](https://github.com/EmbarkStudios/cargo-deny) | [embarkstudios.github.io/cargo-deny](https://embarkstudios.github.io/cargo-deny/) |
 | **[cargo-vet](https://github.com/mozilla/cargo-vet)** | Cryptographic supply-chain auditing of `Cargo.lock` against Mozilla, Google, ISRG & Bytecode Alliance | [mozilla/cargo-vet](https://github.com/mozilla/cargo-vet) | [mozilla.github.io/cargo-vet](https://mozilla.github.io/cargo-vet/) |

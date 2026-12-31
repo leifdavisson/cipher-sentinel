@@ -988,6 +988,110 @@ dependencies = [
 ]
 
 [[package]]
+name = "popspqc-cli"
+version = "0.1.0-beta.3"
+dependencies = [
+ "base64",
+ "clap",
+ "landlock",
+ "popspqc-core",
+ "popspqc-output",
+ "popspqc-rules",
+ "popspqc-scanner",
+ "popspqc-testgen",
+ "popspqc-verified",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml",
+]
+
+[[package]]
+name = "popspqc-core"
+version = "0.1.0-beta.3"
+dependencies = [
+ "aes-gcm",
+ "base64",
+ "chacha20poly1305",
+ "chrono",
+ "hkdf 0.12.4",
+ "ml-kem",
+ "p256",
+ "p384",
+ "popspqc-testgen",
+ "popspqc-verified",
+ "rand",
+ "serde",
+ "sha2",
+ "thiserror 2.0.21",
+ "x25519-dalek",
+ "x509-parser",
+ "zeroize",
+]
+
+[[package]]
+name = "popspqc-output"
+version = "0.1.0-beta.3"
+dependencies = [
+ "chrono",
+ "popspqc-core",
+ "popspqc-rules",
+ "popspqc-scanner",
+ "popspqc-testgen",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "popspqc-rules"
+version = "0.1.0-beta.3"
+dependencies = [
+ "chrono",
+ "popspqc-core",
+ "popspqc-testgen",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "popspqc-scanner"
+version = "0.1.0-beta.3"
+dependencies = [
+ "aes-gcm",
+ "base64",
+ "chrono",
+ "hkdf 0.12.4",
+ "libc",
+ "ml-kem",
+ "p256",
+ "p384",
+ "popspqc-core",
+ "popspqc-rules",
+ "popspqc-testgen",
+ "popspqc-verified",
+ "rand",
+ "serde",
+ "sha2",
+ "thiserror 2.0.21",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "popspqc-testgen"
+version = "0.1.0-beta.3"
+dependencies = [
+ "base64",
+ "zeroize",
+]
+
+[[package]]
+name = "popspqc-verified"
+version = "0.1.0-beta.3"
+
+[[package]]
 name = "powerfmt"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1132,110 +1236,6 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
-
-[[package]]
-name = "sentinel-cli"
-version = "0.1.0-beta.3"
-dependencies = [
- "base64",
- "clap",
- "landlock",
- "sentinel-core",
- "sentinel-output",
- "sentinel-rules",
- "sentinel-scanner",
- "sentinel-testgen",
- "sentinel-verified",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "toml",
-]
-
-[[package]]
-name = "sentinel-core"
-version = "0.1.0-beta.3"
-dependencies = [
- "aes-gcm",
- "base64",
- "chacha20poly1305",
- "chrono",
- "hkdf 0.12.4",
- "ml-kem",
- "p256",
- "p384",
- "rand",
- "sentinel-testgen",
- "sentinel-verified",
- "serde",
- "sha2",
- "thiserror 2.0.21",
- "x25519-dalek",
- "x509-parser",
- "zeroize",
-]
-
-[[package]]
-name = "sentinel-output"
-version = "0.1.0-beta.3"
-dependencies = [
- "chrono",
- "sentinel-core",
- "sentinel-rules",
- "sentinel-scanner",
- "sentinel-testgen",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "sentinel-rules"
-version = "0.1.0-beta.3"
-dependencies = [
- "chrono",
- "sentinel-core",
- "sentinel-testgen",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "sentinel-scanner"
-version = "0.1.0-beta.3"
-dependencies = [
- "aes-gcm",
- "base64",
- "chrono",
- "hkdf 0.12.4",
- "libc",
- "ml-kem",
- "p256",
- "p384",
- "rand",
- "sentinel-core",
- "sentinel-rules",
- "sentinel-testgen",
- "sentinel-verified",
- "serde",
- "sha2",
- "thiserror 2.0.21",
- "x25519-dalek",
- "zeroize",
-]
-
-[[package]]
-name = "sentinel-testgen"
-version = "0.1.0-beta.3"
-dependencies = [
- "base64",
- "zeroize",
-]
-
-[[package]]
-name = "sentinel-verified"
-version = "0.1.0-beta.3"
 
 [[package]]
 name = "serde"

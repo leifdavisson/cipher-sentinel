@@ -1,0 +1,23 @@
+# Copyright (C) 2026 PopsPQC Contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+
+[package]
+name = "popspqc-rules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Cryptographic algorithm database, NIST IR 8547 / CNSA 2.0 compliance mapper, and cross-platform remediation breadcrumbs"
+
+[lints]
+workspace = true
+
+[dependencies]
+popspqc-core.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+popspqc-testgen.workspace = true

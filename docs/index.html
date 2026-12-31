@@ -1,38 +1,39 @@
 <!DOCTYPE html>
 <!--
-Copyright (C) 2026 Cipher Sentinel Contributors
+Copyright (C) 2026 PopsPQC Contributors
 SPDX-License-Identifier: AGPL-3.0-only
 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Cipher Sentinel — Rust Post-Quantum TLS/SSH &amp; CycloneDX CBOM Scanner</title>
+  <title>PopsPQC — Rust Post-Quantum TLS/SSH &amp; CycloneDX CBOM Scanner</title>
   <meta name="description" content="Provable-safe, Kani-verified Rust CLI scanner for post-quantum TLS 1.3 (FIPS 203 ML-KEM / X25519MLKEM768), SSH mlkem768x25519, weak RSA/TLS 1.2 audits, OWASP CycloneDX 1.6 CBOM, and SARIF 2.1.0." />
-  <meta name="keywords" content="Cipher Sentinel, post-quantum cryptography scanner, ML-KEM scanner, FIPS 203 TLS 1.3, X25519MLKEM768, CycloneDX CBOM generator, cryptographic bill of materials, Kani formal verification Rust, SSH post-quantum audit" />
+  <meta name="keywords" content="PopsPQC, post-quantum cryptography scanner, ML-KEM scanner, FIPS 203 TLS 1.3, X25519MLKEM768, CycloneDX CBOM generator, cryptographic bill of materials, Kani formal verification Rust, SSH post-quantum audit" />
   <meta name="author" content="Leif Davisson" />
   <meta name="robots" content="index, follow" />
   <meta name="theme-color" content="#050911" />
+  <link rel="icon" type="image/jpeg" href="brand/popspqc-logo-mark.jpg" />
 
-  <link rel="canonical" href="https://leifdavisson.github.io/cipher-sentinel/" />
-  <link rel="alternate" type="text/markdown" href="https://leifdavisson.github.io/cipher-sentinel/llms.txt" title="Cipher Sentinel LLM Context (llms.txt)" />
-  <link rel="alternate" type="text/markdown" href="https://leifdavisson.github.io/cipher-sentinel/llms-full.txt" title="Cipher Sentinel Full Reference (llms-full.txt)" />
+  <link rel="canonical" href="https://leifdavisson.github.io/popspqc/" />
+  <link rel="alternate" type="text/markdown" href="https://leifdavisson.github.io/popspqc/llms.txt" title="PopsPQC LLM Context (llms.txt)" />
+  <link rel="alternate" type="text/markdown" href="https://leifdavisson.github.io/popspqc/llms-full.txt" title="PopsPQC Full Reference (llms-full.txt)" />
 
   <!-- Open Graph -->
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Follow Your Technolust // Open-Source Lab" />
-  <meta property="og:title" content="Cipher Sentinel — Kani-Verified Rust Post-Quantum &amp; CycloneDX CBOM Scanner" />
+  <meta property="og:title" content="PopsPQC — Kani-Verified Rust Post-Quantum &amp; CycloneDX CBOM Scanner" />
   <meta property="og:description" content="Audit TLS 1.3 X25519MLKEM768 (FIPS 203), SSH mlkem768x25519, static-RSA debt, and local keys in a standalone zero-OpenSSL Rust binary. Exports CycloneDX 1.6 CBOM &amp; SARIF." />
-  <meta property="og:url" content="https://leifdavisson.github.io/cipher-sentinel/" />
-  <meta property="og:image" content="https://leifdavisson.github.io/cipher-sentinel/og-card.png" />
+  <meta property="og:url" content="https://leifdavisson.github.io/popspqc/" />
+  <meta property="og:image" content="https://leifdavisson.github.io/popspqc/og-card.png" />
   <meta property="og:image:width" content="1280" />
   <meta property="og:image:height" content="640" />
 
   <!-- Twitter / X -->
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Cipher Sentinel — Rust Post-Quantum TLS/SSH &amp; CBOM Scanner" />
+  <meta name="twitter:title" content="PopsPQC — Rust Post-Quantum TLS/SSH &amp; CBOM Scanner" />
   <meta name="twitter:description" content="Formally verified (#![no_std] + 14 Kani proof harnesses) post-quantum cryptographic inventory &amp; CycloneDX 1.6 CBOM CLI in pure Rust." />
-  <meta name="twitter:image" content="https://leifdavisson.github.io/cipher-sentinel/og-card.png" />
+  <meta name="twitter:image" content="https://leifdavisson.github.io/popspqc/og-card.png" />
 
   <script type="application/ld+json">
   {
@@ -40,12 +41,12 @@ SPDX-License-Identifier: AGPL-3.0-only
     "@graph": [
       {
         "@type": "SoftwareSourceCode",
-        "name": "Cipher Sentinel",
-        "alternateName": "sentinel",
+        "name": "PopsPQC",
+        "alternateName": "popspqc",
         "version": "0.1.0-beta.3",
         "description": "Provable-safe, Kani-verified standalone Rust CLI cryptographic and post-quantum (NIST FIPS 203 ML-KEM, FIPS 204 ML-DSA, FIPS 205 SLH-DSA) TLS/SSH inventory scanner exporting OWASP CycloneDX 1.6 CBOM, OASIS SARIF 2.1.0, JSON, and offline HTML.",
-        "url": "https://leifdavisson.github.io/cipher-sentinel/",
-        "codeRepository": "https://github.com/leifdavisson/cipher-sentinel",
+        "url": "https://leifdavisson.github.io/popspqc/",
+        "codeRepository": "https://github.com/leifdavisson/popspqc",
         "programmingLanguage": "Rust",
         "operatingSystem": "Linux, macOS, Windows",
         "license": "https://www.gnu.org/licenses/agpl-3.0.html",
@@ -68,15 +69,15 @@ SPDX-License-Identifier: AGPL-3.0-only
             "name": "How do I generate an OWASP CycloneDX 1.6 Cryptographic Bill of Materials (CBOM) for TLS and SSH endpoints?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Run `sentinel scan --target example.com:443 --mode audit --format cbom -o cbom.json` to emit a schema-validated CycloneDX 1.6 CBOM capturing negotiated cipher suites, X.509 chain keys, SSH KEX algorithms, and NIST FIPS 203/204/205 post-quantum readiness."
+              "text": "Run `popspqc scan --target example.com:443 --mode audit --format cbom -o cbom.json` to emit a schema-validated CycloneDX 1.6 CBOM capturing negotiated cipher suites, X.509 chain keys, SSH KEX algorithms, and NIST FIPS 203/204/205 post-quantum readiness."
             }
           },
           {
             "@type": "Question",
-            "name": "Does Cipher Sentinel depend on OpenSSL or open listening ports?",
+            "name": "Does PopsPQC depend on OpenSSL or open listening ports?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. Cipher Sentinel is a pure-Rust single binary using RustCrypto with zero C/OpenSSL dependencies, zero daemons, clippy-enforced disallowed TcpListener/Command types, and 14 Kani CBMC formal proof harnesses."
+              "text": "No. PopsPQC is a pure-Rust single binary using RustCrypto with zero C/OpenSSL dependencies, zero daemons, clippy-enforced disallowed TcpListener/Command types, and 14 Kani CBMC formal proof harnesses."
             }
           }
         ]
@@ -255,13 +256,16 @@ SPDX-License-Identifier: AGPL-3.0-only
 
   <div class="container">
     <header class="nav-bar">
-      <div class="brand"><span>[</span>CIPHER SENTINEL<span>]</span> // KANI-VERIFIED PQC &amp; CBOM CLI</div>
+      <div class="brand" style="display:flex;align-items:center;gap:10px;">
+        <img src="brand/popspqc-logo-mark.jpg" alt="PopsPQC Logo Mark" width="28" height="28" style="border-radius:4px;border:1px solid var(--border);" />
+        <span><span>[</span>PopsPQC<span>]</span> // RETIRING GRANDPA CIPHERS · KANI-VERIFIED PQC CLI</span>
+      </div>
       <nav class="nav-links" aria-label="Primary">
         <a href="#features">Verification</a>
         <a href="#quickstart">CLI Modes</a>
         <a href="#sponsor">Sponsor</a>
         <a href="#faq">FAQ</a>
-        <a href="https://github.com/leifdavisson/cipher-sentinel">GitHub</a>
+        <a href="https://github.com/leifdavisson/popspqc">GitHub</a>
         <a class="btn btn-kofi" href="https://ko-fi.com/leifdavisson" target="_blank" rel="noopener">♥ Fuel the Lab</a>
       </nav>
     </header>
@@ -269,16 +273,16 @@ SPDX-License-Identifier: AGPL-3.0-only
     <main>
       <section class="hero">
         <div>
-          <span class="issue-tag">CALLSIGN: PQC-WATCH · 14 KANI PROOFS · RUST 1.89+ · AGPL-3.0-ONLY</span>
-          <h1>Audit <span class="glow">Post-Quantum TLS 1.3 &amp; SSH</span> With Provable Connection Budgets.</h1>
+          <span class="issue-tag">CALLSIGN: POPSPQC · 2027-Q1 RULES · 14 KANI PROOFS · RUST 1.89+ · AGPL-3.0-ONLY</span>
+          <h1>Retiring <span class="glow">Grandpa Ciphers</span> for the Post-Quantum Era.</h1>
           <p class="lead">
-            <strong>Cipher Sentinel (<code>sentinel</code>)</strong> is a standalone, zero-OpenSSL Rust binary built for network, security, and compliance teams.
+            <strong>PopsPQC (<code>popspqc</code>)</strong> is a standalone, zero-OpenSSL Rust binary built for network, security, and compliance teams.
             Verify <a href="https://csrc.nist.gov/pubs/fips/203/final">NIST FIPS 203 ML-KEM</a> (<code>X25519MLKEM768</code> &amp; SSH <code>mlkem768x25519-sha256</code>),
             catch weak RSA/FFDHE &amp; static-RSA debt across switches, firewalls, and servers, and export schema-validated
             <a href="https://cyclonedx.org/capabilities/cbom/">OWASP CycloneDX 1.6 CBOM</a> and <a href="https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html">SARIF 2.1.0</a>.
           </p>
           <div class="cta-row">
-            <a class="btn btn-primary" href="https://github.com/leifdavisson/cipher-sentinel/releases">⬇ Download Binary / Source</a>
+            <a class="btn btn-primary" href="https://github.com/leifdavisson/popspqc/releases">⬇ Download Binary / Source</a>
             <a class="btn btn-kofi" href="https://ko-fi.com/leifdavisson" target="_blank" rel="noopener">♥ Sponsor on Ko-fi</a>
             <a class="btn btn-ghost" href="llms.txt">🤖 Read /llms.txt</a>
           </div>
@@ -292,7 +296,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 
         <div class="terminal-card" aria-label="Interactive Scan Mode Output">
           <div class="term-header">
-            <span>operator@sec-audit:~ $ sentinel scan</span>
+            <span>operator@sec-audit:~ $ popspqc scan</span>
             <span>Landlock + Zeroize</span>
           </div>
           <div class="term-tabs">
@@ -300,22 +304,22 @@ SPDX-License-Identifier: AGPL-3.0-only
             <button class="term-tab" type="button" data-mode="cbom">--format cbom</button>
             <button class="term-tab" type="button" data-mode="local">--local (Landlock)</button>
           </div>
-          <pre class="term-body" id="termOutput">$ sentinel scan --target pq.cloudflareresearch.com:443 --mode fast
+          <pre class="term-body" id="termOutput">$ popspqc scan --target pq.cloudflareresearch.com:443 --mode fast
 [OK] Target: pq.cloudflareresearch.com:443 (1/1 TCP connection budget)
  ├─ Protocol    : TLS 1.3 (RFC 8446)
  ├─ Key Exchange: X25519MLKEM768 (0x11EC · Hybrid Post-Quantum FIPS 203)
  ├─ Cipher Suite: TLS_AES_256_GCM_SHA384
- ├─ Leaf Cert   : ECDSA P-256 · Valid (78d remaining · SAN verified)
- └─ PQC Verdict : QUANTUM-SAFE KEY EXCHANGE (CNSA 2.0 / FIPS 203 Ready)</pre>
+ ├─ Leaf Cert   : ECDSA P-384 · Valid (78d remaining · SAN verified)
+ └─ PQC Verdict : QUANTUM-SAFE KEY EXCHANGE (FIPS 203 / 2027-Q1 Ready)</pre>
         </div>
       </section>
 
       <section id="features">
-        <h2>01 // WHY ENGINEERS TRUST CIPHER SENTINEL IN CHANGE WINDOWS</h2>
+        <h2>01 // WHY ENGINEERS TRUST POPSPQC IN CHANGE WINDOWS</h2>
         <div class="grid-3">
           <article class="card">
             <h3>Kani-Verified Capability Core</h3>
-            <p><code>crates/sentinel-verified</code> is <code>#![no_std]</code> and verified across 14 <a href="https://model-checking.github.io/kani/">Kani</a> proof harnesses covering protocol framers, CIDR bounds, SSRF guards, and linear connection permits.</p>
+            <p><code>crates/popspqc-verified</code> is <code>#![no_std]</code> and verified across 14 <a href="https://model-checking.github.io/kani/">Kani</a> proof harnesses covering protocol framers, CIDR bounds, SSRF guards, and linear connection permits.</p>
           </article>
           <article class="card">
             <h3>Bounded Blast-Radius Modes</h3>
@@ -327,7 +331,7 @@ SPDX-License-Identifier: AGPL-3.0-only
           </article>
           <article class="card">
             <h3>Landlock Sandboxed Local Key Audits</h3>
-            <p><code>sentinel scan --local /etc/ssh</code> engages Linux <a href="https://landlock.io/">Landlock LSM</a> ABI v4+ to block all network sockets at the kernel level while inspecting PEM/DER/OpenSSH keys in <code>zeroize</code> memory.</p>
+            <p><code>popspqc scan --local /etc/ssh</code> engages Linux <a href="https://landlock.io/">Landlock LSM</a> ABI v4+ to block all network sockets at the kernel level while inspecting PEM/DER/OpenSSH keys in <code>zeroize</code> memory.</p>
           </article>
           <article class="card">
             <h3>Vendor-Specific Remediation</h3>
@@ -343,42 +347,42 @@ SPDX-License-Identifier: AGPL-3.0-only
       <section id="quickstart">
         <h2>02 // QUICKSTART &amp; CI/CD COMPLIANCE GATES</h2>
         <pre class="code-block"># 1. Fast PQC readiness check (&lt;= 1 TCP connection)
-sentinel scan --target pq.cloudflareresearch.com:443 --mode fast
+popspqc scan --target pq.cloudflareresearch.com:443 --mode fast
 
 # 2. Generate an OWASP CycloneDX 1.6 Cryptographic Bill of Materials (CBOM)
-sentinel scan --target 192.0.2.10:443 --target ssh://192.0.2.10:22 --allow-private --mode audit --format cbom -o cbom.json
+popspqc scan --target 192.0.2.10:443 --target ssh://192.0.2.10:22 --allow-private --mode audit --format cbom -o cbom.json
 
 # 3. CI/CD policy gate: write SARIF 2.1.0 artifact and fail pipeline on &gt;= HIGH cryptographic debt
-sentinel scan --target api.example.org:443 --mode audit --fail-on high --format sarif -o findings.sarif</pre>
+popspqc scan --target api.example.org:443 --mode audit --fail-on high --format sarif -o findings.sarif</pre>
       </section>
 
       <section id="sponsor" class="sponsor-panel">
         <h2>03 // FOLLOW YOUR TECHNOLUST — SPONSOR FORMAL PQC TOOLING</h2>
         <p>
-          Cipher Sentinel is published under <a href="https://www.gnu.org/licenses/agpl-3.0.html">GNU AGPLv3 (<code>AGPL-3.0-only</code>)</a>.
+          PopsPQC is published under <a href="https://www.gnu.org/licenses/agpl-3.0.html">GNU AGPLv3 (<code>AGPL-3.0-only</code>)</a>.
           Your support on <strong><a href="https://ko-fi.com/leifdavisson" target="_blank" rel="noopener">Ko-fi (ko-fi.com/leifdavisson)</a></strong> funds Kani/fuzzing compute, multi-vendor BMC/firewall TLS interoperability labs, and upcoming STARTTLS (SMTP/PostgreSQL/LDAP) protocol adapters.
         </p>
         <div class="cta-row" style="margin-bottom: 0; margin-top: 16px;">
-          <a class="btn btn-kofi" href="https://ko-fi.com/leifdavisson" target="_blank" rel="noopener">♥ Sponsor Cipher Sentinel on Ko-fi</a>
-          <a class="btn btn-ghost" href="https://github.com/leifdavisson/cipher-sentinel/blob/main/FUNDING.md">Read FUNDING.md</a>
+          <a class="btn btn-kofi" href="https://ko-fi.com/leifdavisson" target="_blank" rel="noopener">♥ Sponsor PopsPQC on Ko-fi</a>
+          <a class="btn btn-ghost" href="https://github.com/leifdavisson/popspqc/blob/main/FUNDING.md">Read FUNDING.md</a>
         </div>
       </section>
 
       <section id="faq">
         <h2>04 // FREQUENTLY ASKED QUESTIONS</h2>
         <details class="faq-item" open>
-          <summary>How does Cipher Sentinel compare to testssl.sh, SSLyze, and ssh-audit?</summary>
-          <p>Cipher Sentinel complements interactive deep-dive tools by combining bounded-connection TLS 1.3 ML-KEM decryption, SSH KEX auditing, and local filesystem key inventory in one formally verified static binary with native CycloneDX 1.6 CBOM and SARIF 2.1.0 export.</p>
+          <summary>How does PopsPQC compare to testssl.sh, SSLyze, and ssh-audit?</summary>
+          <p>PopsPQC complements interactive deep-dive tools by combining bounded-connection TLS 1.3 ML-KEM decryption, SSH KEX auditing, and local filesystem key inventory in one formally verified static binary with native CycloneDX 1.6 CBOM and SARIF 2.1.0 export.</p>
         </details>
         <details class="faq-item">
           <summary>Where is the machine-readable context for AI coding assistants?</summary>
-          <p>Fetch <a href="llms.txt"><code>/cipher-sentinel/llms.txt</code></a> for a concise CLI &amp; crate summary, or <a href="llms-full.txt"><code>/cipher-sentinel/llms-full.txt</code></a> for architecture invariants and report formats.</p>
+          <p>Fetch <a href="llms.txt"><code>/popspqc/llms.txt</code></a> for a concise CLI &amp; crate summary, or <a href="llms-full.txt"><code>/popspqc/llms-full.txt</code></a> for architecture invariants and report formats.</p>
         </details>
       </section>
     </main>
 
     <footer>
-      <div>Cipher Sentinel · Licensed under <a href="https://www.gnu.org/licenses/agpl-3.0.html">GNU AGPLv3 (AGPL-3.0-only)</a> · <a href="https://github.com/leifdavisson">Leif Davisson</a></div>
+      <div>PopsPQC · Licensed under <a href="https://www.gnu.org/licenses/agpl-3.0.html">GNU AGPLv3 (AGPL-3.0-only)</a> · <a href="https://github.com/leifdavisson">Leif Davisson</a></div>
       <div>
         <a href="https://leifdavisson.github.io/">Lab Portal</a> ·
         <a href="llms.txt">llms.txt</a> ·
@@ -391,9 +395,9 @@ sentinel scan --target api.example.org:443 --mode audit --fail-on high --format 
   <script>
     (function () {
       var views = {
-        fast: "$ sentinel scan --target pq.cloudflareresearch.com:443 --mode fast\n[OK] Target: pq.cloudflareresearch.com:443 (1/1 TCP connection budget)\n ├─ Protocol    : TLS 1.3 (RFC 8446)\n ├─ Key Exchange: X25519MLKEM768 (0x11EC · Hybrid Post-Quantum FIPS 203)\n ├─ Cipher Suite: TLS_AES_256_GCM_SHA384\n ├─ Leaf Cert   : ECDSA P-256 · Valid (78d remaining · SAN verified)\n └─ PQC Verdict : QUANTUM-SAFE KEY EXCHANGE (CNSA 2.0 / FIPS 203 Ready)",
-        cbom: "{\n  \"bomFormat\": \"CycloneDX\",\n  \"specVersion\": \"1.6\",\n  \"components\": [\n    {\n      \"type\": \"cryptographic-asset\",\n      \"name\": \"X25519MLKEM768\",\n      \"cryptoProperties\": {\n        \"assetType\": \"algorithm\",\n        \"algorithmProperties\": { \"primitive\": \"kem\", \"nistQuantumSecurityLevel\": 3 }\n      }\n    }\n  ]\n}",
-        local: "$ sentinel scan --local /etc/ssh --local /etc/ssl/certs --format terminal\n[SAND] Linux Landlock LSM ABI v4+ engaged: TCP/UDP network sockets BLOCKED\n[SCAN] Inspecting local keys in zeroize-backed buffers...\n ├─ /etc/ssh/ssh_host_ed25519_key.pub : Ed25519 (256-bit) [PASS]\n └─ /etc/ssh/ssh_host_rsa_key.pub     : RSA-1024 [HIGH: KEY-WEAK-RSA < 2048-bit]"
+        fast: "$ popspqc scan --target pq.cloudflareresearch.com:443 --mode fast\n[OK] Target: pq.cloudflareresearch.com:443 (1/1 TCP connection budget)\n ├─ Protocol    : TLS 1.3 (RFC 8446)\n ├─ Key Exchange: X25519MLKEM768 (0x11EC · Hybrid Post-Quantum FIPS 203)\n ├─ Cipher Suite: TLS_AES_256_GCM_SHA384\n ├─ Leaf Cert   : ECDSA P-384 · Valid (78d remaining · SAN verified)\n └─ PQC Verdict : QUANTUM-SAFE KEY EXCHANGE (FIPS 203 / 2027-Q1 Ready)",
+        cbom: "{\n  \"bomFormat\": \"CycloneDX\",\n  \"specVersion\": \"1.6\",\n  \"components\": [\n    {\n      \"type\": \"cryptographic-asset\",\n      \"name\": \"X25519MLKEM768\",\n      \"cryptoProperties\": {\n        \"assetType\": \"algorithm\",\n        \"algorithmProperties\": { \"primitive\": \"combiner\", \"nistQuantumSecurityLevel\": 3 }\n      }\n    }\n  ]\n}",
+        local: "$ popspqc scan --local /etc/ssh --local /etc/ssl/certs --format terminal\n[popspqc] Local scan sandbox: linux-landlock-net-blocked-fs-readonly\n[SCAN] Inspecting local keys in zeroize-backed buffers...\n ├─ /etc/ssh/ssh_host_ecdsa384_key.pub : ECDSA-P384 (384-bit) [PASS]\n ├─ /etc/ssh/ssh_host_ed25519_key.pub  : Ed25519 (256-bit) [LOW: SSH-ECC-SUB384-DEPRECATED-2027]\n └─ /etc/ssh/ssh_host_rsa_key.pub      : RSA-1024 [CRITICAL: RSA-1024-KEY-OR-CERT]"
       };
       var out = document.getElementById("termOutput");
       document.querySelectorAll(".term-tab").forEach(function (btn) {

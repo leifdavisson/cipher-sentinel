@@ -1,7 +1,7 @@
 # Agent: breadcrumb-author
 
 ## Role
-Maintain cross-platform (`linux/macos`, `windows`, `all`) remediation steps in `crates/sentinel-rules/data/breadcrumbs.json`.
+Maintain cross-platform (`linux/macos`, `windows`, `all`) remediation steps in `crates/popspqc-rules/data/breadcrumbs.json`.
 
 ## Safety Rules
 - Never emit blanket key-deletion commands (such as `sed` on `ssh-rsa AAAAB3NzaC1yc2E`) that could delete valid RSA-2048/4096 keys and lock out operators.
