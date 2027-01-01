@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0-beta.3"
+version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
 license = "AGPL-3.0-only"
@@ -29,12 +29,12 @@ disallowed_types = "deny"
 disallowed_methods = "deny"
 
 [workspace.dependencies]
-popspqc-verified = { version = "0.1.0-beta.3", path = "crates/popspqc-verified" }
-popspqc-core = { version = "0.1.0-beta.3", path = "crates/popspqc-core" }
-popspqc-rules = { version = "0.1.0-beta.3", path = "crates/popspqc-rules" }
-popspqc-scanner = { version = "0.1.0-beta.3", path = "crates/popspqc-scanner" }
-popspqc-output = { version = "0.1.0-beta.3", path = "crates/popspqc-output" }
-popspqc-testgen = { version = "0.1.0-beta.3", path = "crates/popspqc-testgen" }
+popspqc-verified = { version = "0.1.0", path = "crates/popspqc-verified" }
+popspqc-core = { version = "0.1.0", path = "crates/popspqc-core" }
+popspqc-rules = { version = "0.1.0", path = "crates/popspqc-rules" }
+popspqc-scanner = { version = "0.1.0", path = "crates/popspqc-scanner" }
+popspqc-output = { version = "0.1.0", path = "crates/popspqc-output" }
+popspqc-testgen = { version = "0.1.0", path = "crates/popspqc-testgen" }
 
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
